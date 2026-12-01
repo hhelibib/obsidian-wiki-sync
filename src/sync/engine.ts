@@ -16,6 +16,7 @@ import {
   sha256Text,
   truncate,
 } from "../content/paths";
+import { errorPageRecord, isUnchangedPage, syncedPageRecord } from "../storage/records";
 import type { AssetRecord, PageRecord, SyncItemResult, SyncReport, WikiSyncSettings } from "../types";
 
 const FORMAT_VERSION = 2;
@@ -112,13 +113,7 @@ async function syncOne(
     );
 
     const existing = store.records[file.path];
-    if (
-      existing?.siteId === siteId &&
-      existing.pageId &&
-      existing.contentHash === contentHash &&
-      existing.wikiPath === wikiPath &&
-      existing.status === "synced"
-    ) {
+    if (isUnchangedPage(existing, siteId, wikiPath, contentHash)) {
       return { localPath: file.path, wikiPath, action: "skipped", message: "内容没有变化" };
     }
 
@@ -162,15 +157,15 @@ async function syncOne(
       }
     }
 
-    store.records[file.path] = {
+    store.records[file.path] = syncedPageRecord({
+      previous: existing,
       localPath: file.path,
       siteId,
-      pageId: saved.page.id,
-      wikiPath: saved.page.path || wikiPath,
-      contentHash,
-      lastSyncTime: Date.now(),
-      status: "synced",
-    };
+      remotePath: saved.page.path || wikiPath,
+      remotePageId: saved.page.id,
+      localHash: contentHash,
+      syncedAt: Date.now(),
+    });
     await store.persist();
 
     return {
@@ -182,16 +177,13 @@ async function syncOne(
   } catch (error) {
     const message = errorMessage(error);
     const previous = store.records[file.path];
-    store.records[file.path] = {
+    store.records[file.path] = errorPageRecord({
+      previous,
       localPath: file.path,
       siteId,
-      pageId: previous?.siteId === siteId ? previous.pageId : undefined,
-      wikiPath,
-      contentHash: previous?.contentHash ?? "",
-      lastSyncTime: previous?.lastSyncTime ?? 0,
-      status: "error",
-      lastError: message,
-    };
+      remotePath: wikiPath,
+      message,
+    });
     await store.persist();
     return { localPath: file.path, wikiPath, action: "error", message };
   }
@@ -204,7 +196,7 @@ async function reusablePageId(
   locale: string,
   warnings: string[],
 ): Promise<string | undefined> {
-  const pageId = existing?.siteId === siteId ? existing.pageId : undefined;
+  const pageId = existing?.siteId === siteId ? existing.remotePageId : undefined;
   if (!pageId) return undefined;
   try {
     const remote = await client.getPage(siteId, pageId);

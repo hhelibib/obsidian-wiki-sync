@@ -21,6 +21,15 @@ npm install
 npm run build
 ```
 
+当前版本 0.1.6。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+
+```bash
+npm run typecheck
+npm test
+```
+
+测试使用假的地址和占位令牌，不会访问真实的 Wiki.js。插件数据带 `schemaVersion`。没有该字段的旧同步记录（`wikiPath`、`contentHash`、`pageId`、`lastSyncTime`）会在加载时迁到新字段。同步命令仍然只推送写了 `wikiPath` 的笔记。
+
 ## 配置
 
 左侧边栏的上传图标，或命令「打开 Wiki.js 同步面板」，可以打开同步面板。插件设置页里有同样的选项。
@@ -36,7 +45,7 @@ npm run build
 | 排队服务器渲染 | 保存后请求 Wiki.js 用官方 Markdown 管道重渲染 |
 | 测试连接 | 校验 Token，并在还没选站点时解析当前域名对应的站点 |
 
-本机插件数据写在 `data.json`（Wiki.js 地址、站点 ID 和同步记录）。个人访问令牌不在这个文件里：插件用 Obsidian 1.11.4 引入的 `app.secretStorage` 保存它，桌面端从 1.11.5 起由操作系统加密落盘（Linux 需要 kwallet 或 gnome-libsecret）。升级后如果 `data.json` 里还有旧令牌，启动时会迁入密钥存储并清空该字段。密钥存在本机，按库分开，不随 `data.json` 同步。`data.json` 已在 `.gitignore` 里，不要提交。字段结构见 [`data.example.json`](data.example.json)，其中令牌为空。
+本机插件数据写在 `data.json`（`schemaVersion`、Wiki.js 地址、站点 ID 和同步记录）。个人访问令牌不在这个文件里：插件用 Obsidian 1.11.4 引入的 `app.secretStorage` 保存它，桌面端从 1.11.5 起由操作系统加密落盘（Linux 需要 kwallet 或 gnome-libsecret）。升级后如果 `data.json` 里还有旧令牌，启动时会迁入密钥存储并清空该字段。密钥存在本机，按库分开，不随 `data.json` 同步。`data.json` 已在 `.gitignore` 里，不要提交。字段结构见 [`data.example.json`](data.example.json)，其中令牌为空。
 
 列出站点需要 Token 具备 `manage:sites`、`access:admin` 或 `manage:system` 之一。没有这些权限时，列表拉不下来，可以手动填写站点 UUID。留空时，同步会使用当前域名对应的站点。
 

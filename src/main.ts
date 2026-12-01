@@ -3,13 +3,15 @@ import { WikiHttpError, WikiJsClient, explainWikiError, isSystemApiKey } from ".
 import { WikiSyncSettingTab } from "./settings";
 import { syncFiles } from "./sync/engine";
 import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage } from "./token-store";
-import { DEFAULT_SETTINGS, type StoredData, type SyncReport, type WikiSyncSettings } from "./types";
+import { migrateStoredData } from "./storage/migrate";
+import { DEFAULT_SETTINGS, SCHEMA_VERSION, type StoredData, type SyncReport, type WikiSyncSettings } from "./types";
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
 
 export default class WikiSyncPlugin extends Plugin {
   settings: WikiSyncSettings = { ...DEFAULT_SETTINGS };
   records: StoredData["records"] = {};
   assets: StoredData["assets"] = {};
+  syncHistory: StoredData["syncHistory"];
   lastReport: SyncReport | null = null;
   private syncing = false;
   private tokenWrite: Promise<void> = Promise.resolve();
@@ -52,10 +54,11 @@ export default class WikiSyncPlugin extends Plugin {
   }
 
   async loadStoredData(): Promise<void> {
-    const data = (await this.loadData()) as Partial<StoredData> | null;
-    this.records = data?.records ?? {};
-    this.assets = data?.assets ?? {};
-    const settings = { ...DEFAULT_SETTINGS, ...data?.settings };
+    const migrated = migrateStoredData(await this.loadData());
+    this.records = migrated.data.records;
+    this.assets = migrated.data.assets;
+    this.syncHistory = migrated.data.syncHistory;
+    const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };
     let stripLegacy = false;
     try {
       const adopted = adoptLegacyToken(this.requireSecretStorage(), settings.apiToken);
@@ -70,7 +73,7 @@ export default class WikiSyncPlugin extends Plugin {
       return;
     }
     this.settings = settings;
-    if (stripLegacy || this.bindExistingRecordsToSite()) await this.persist();
+    if (stripLegacy || migrated.changed || this.bindExistingRecordsToSite()) await this.persist();
   }
 
   /** Save a token into SecretStorage and keep it out of data.json. */
@@ -98,10 +101,12 @@ export default class WikiSyncPlugin extends Plugin {
 
   async persist(): Promise<void> {
     const data: StoredData = {
+      schemaVersion: SCHEMA_VERSION,
       settings: settingsForSave(this.settings, this.tokenIsSecret),
       records: this.records,
       assets: this.assets,
     };
+    if (this.syncHistory) data.syncHistory = this.syncHistory;
     await this.saveData(data);
   }
 

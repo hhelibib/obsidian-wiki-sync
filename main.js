@@ -27,68 +27,15 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_obsidian5 = require("obsidian");
 
-// src/api/wiki-client.ts
-var import_obsidian = require("obsidian");
-var WikiHttpError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-};
-var WikiJsClient = class {
-  constructor(baseUrl, apiToken) {
-    this.baseUrl = baseUrl;
-    this.apiToken = apiToken;
-  }
-  async whoami() {
-    const data = await this.request("GET", "/_api/users/whoami");
-    const name = stringField(data, "name") || stringField(data, "email") || stringField(data, "id");
-    return name || "\u5DF2\u8BA4\u8BC1";
-  }
-  async getSite(siteIdOrHostname) {
-    const data = await this.request("GET", `/_api/sites/${encodeURIComponent(siteIdOrHostname)}`);
-    if (!data?.id) throw new Error("\u7AD9\u70B9\u54CD\u5E94\u91CC\u6CA1\u6709 id");
-    return data;
-  }
-  async listSites() {
-    const data = await this.request("GET", "/_api/sites");
-    if (!Array.isArray(data)) throw new Error("\u7AD9\u70B9\u5217\u8868\u683C\u5F0F\u65E0\u6CD5\u8BC6\u522B");
-    return data.filter(isWikiSite).sort((a, b) => siteLabel(a).localeCompare(siteLabel(b), "zh"));
-  }
-  async getPage(siteId, pageId) {
-    const data = await this.request("GET", `/_api/sites/${siteId}/pages/${pageId}`);
-    if (!data?.id) throw new Error("\u9875\u9762\u54CD\u5E94\u91CC\u6CA1\u6709 id");
-    return data;
-  }
-  async createPage(siteId, page) {
-    const data = await this.request("POST", `/_api/sites/${siteId}/pages`, JSON.stringify(page), {
-      "Content-Type": "application/json"
-    });
-    if (!data.page?.id) throw new Error(data.message || "\u521B\u5EFA\u9875\u9762\u6CA1\u6709\u8FD4\u56DE page.id");
-    return data.page;
-  }
-  async updatePage(siteId, pageId, page) {
-    const data = await this.request(
-      "PATCH",
-      `/_api/sites/${siteId}/pages/${pageId}`,
-      JSON.stringify(page),
-      { "Content-Type": "application/json" }
-    );
-    if (!data.page?.id) throw new Error(data.message || "\u66F4\u65B0\u9875\u9762\u6CA1\u6709\u8FD4\u56DE page.id");
-    return data.page;
-  }
-  async queueRender(siteId, pageId) {
-    await this.request("POST", `/_api/sites/${siteId}/pages/${pageId}/render`);
-  }
-  async findPage(siteId, wikiPath, locale) {
-    const fromTree = await this.findPageInTree(siteId, wikiPath, locale);
-    if (fromTree) return fromTree;
-    return this.findPageBySearch(siteId, wikiPath, locale);
+// src/api/assets-api.ts
+var AssetsApi = class {
+  constructor(http) {
+    this.http = http;
   }
   async uploadAsset(siteId, fileName, bytes, mime, folderPath, locale) {
     const query = new URLSearchParams({ fileName, locale });
     if (folderPath) query.set("folderPath", folderPath);
-    const data = await this.request(
+    const data = await this.http.request(
       "POST",
       `/_api/sites/${siteId}/assets?${query.toString()}`,
       bytes,
@@ -99,62 +46,33 @@ var WikiJsClient = class {
     }
     return data.asset;
   }
-  async findPageInTree(siteId, wikiPath, locale) {
-    const slash = wikiPath.lastIndexOf("/");
-    const parent = slash === -1 ? "" : wikiPath.slice(0, slash);
-    const query = new URLSearchParams({
-      locale,
-      types: "page",
-      depth: "1",
-      limit: "1000"
-    });
-    if (parent) query.set("parentPath", parent);
-    let items;
-    try {
-      items = await this.request("GET", `/_api/sites/${siteId}/tree?${query.toString()}`);
-    } catch (error) {
-      if (error instanceof WikiHttpError && (error.status === 404 || error.status === 400)) return null;
-      throw error;
-    }
-    if (!Array.isArray(items)) return null;
-    const match = items.find((item) => {
-      if (item.type !== "page" || !item.id) return false;
-      const composed = [item.folderPath, item.fileName].filter(Boolean).join("/");
-      return composed === wikiPath;
-    });
-    return match?.id ? { id: match.id, path: wikiPath } : null;
+};
+
+// src/api/http-client.ts
+var WikiHttpError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
   }
-  async findPageBySearch(siteId, wikiPath, locale) {
-    const query = new URLSearchParams({
-      path: wikiPath,
-      locales: locale,
-      limit: "20",
-      orderBy: "path",
-      orderByDirection: "asc"
-    });
-    const data = await this.request("GET", `/_api/sites/${siteId}/pages/search?${query.toString()}`);
-    const hit = data.results?.find((item) => item.path === wikiPath && item.locale === locale && item.id);
-    return hit?.id ? { id: hit.id, path: wikiPath } : null;
+};
+var WikiHttpClient = class {
+  constructor(baseUrl, apiToken, transport) {
+    this.baseUrl = baseUrl;
+    this.apiToken = apiToken;
+    this.transport = transport;
   }
   async request(method, path, body, headers) {
     const base = this.baseUrl.replace(/\/+$/, "");
-    let response;
-    try {
-      response = await (0, import_obsidian.requestUrl)({
-        url: `${base}${path}`,
-        method,
-        headers: {
-          Authorization: `Bearer ${this.apiToken}`,
-          Accept: "application/json",
-          ...headers
-        },
-        body,
-        throw: false
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`\u65E0\u6CD5\u8FDE\u63A5 Wiki.js\uFF1A${message}`);
-    }
+    const response = await this.transport({
+      url: `${base}${path}`,
+      method,
+      headers: {
+        Authorization: `Bearer ${this.apiToken}`,
+        Accept: "application/json",
+        ...headers
+      },
+      body
+    });
     if (response.status >= 400) {
       throw new WikiHttpError(response.status, explainWikiError(readError(response)));
     }
@@ -192,10 +110,124 @@ function readError(response) {
   if (text) return text.slice(0, 500);
   return `HTTP ${response.status}`;
 }
-function stringField(data, key) {
-  const value = data[key];
-  return typeof value === "string" && value.trim() ? value.trim() : void 0;
-}
+
+// src/api/obsidian-transport.ts
+var import_obsidian = require("obsidian");
+var obsidianTransport = async (request) => {
+  try {
+    const response = await (0, import_obsidian.requestUrl)({
+      url: request.url,
+      method: request.method,
+      headers: request.headers,
+      body: request.body,
+      throw: false
+    });
+    return {
+      status: response.status,
+      json: response.json,
+      text: response.text ?? ""
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`\u65E0\u6CD5\u8FDE\u63A5 Wiki.js\uFF1A${message}`);
+  }
+};
+
+// src/api/pages-api.ts
+var PagesApi = class {
+  constructor(http) {
+    this.http = http;
+  }
+  async getPage(siteId, pageId) {
+    const data = await this.http.request("GET", `/_api/sites/${siteId}/pages/${pageId}`);
+    if (!data?.id) throw new Error("\u9875\u9762\u54CD\u5E94\u91CC\u6CA1\u6709 id");
+    return data;
+  }
+  async createPage(siteId, page) {
+    const data = await this.http.request("POST", `/_api/sites/${siteId}/pages`, JSON.stringify(page), {
+      "Content-Type": "application/json"
+    });
+    if (!data.page?.id) throw new Error(data.message || "\u521B\u5EFA\u9875\u9762\u6CA1\u6709\u8FD4\u56DE page.id");
+    return data.page;
+  }
+  async updatePage(siteId, pageId, page) {
+    const data = await this.http.request(
+      "PATCH",
+      `/_api/sites/${siteId}/pages/${pageId}`,
+      JSON.stringify(page),
+      { "Content-Type": "application/json" }
+    );
+    if (!data.page?.id) throw new Error(data.message || "\u66F4\u65B0\u9875\u9762\u6CA1\u6709\u8FD4\u56DE page.id");
+    return data.page;
+  }
+  async queueRender(siteId, pageId) {
+    await this.http.request("POST", `/_api/sites/${siteId}/pages/${pageId}/render`);
+  }
+  async findPage(siteId, wikiPath, locale) {
+    const fromTree = await this.findPageInTree(siteId, wikiPath, locale);
+    if (fromTree) return fromTree;
+    return this.findPageBySearch(siteId, wikiPath, locale);
+  }
+  async findPageInTree(siteId, wikiPath, locale) {
+    const slash = wikiPath.lastIndexOf("/");
+    const parent = slash === -1 ? "" : wikiPath.slice(0, slash);
+    const query = new URLSearchParams({
+      locale,
+      types: "page",
+      depth: "1",
+      limit: "1000"
+    });
+    if (parent) query.set("parentPath", parent);
+    let items;
+    try {
+      items = await this.http.request("GET", `/_api/sites/${siteId}/tree?${query.toString()}`);
+    } catch (error) {
+      if (error instanceof WikiHttpError && (error.status === 404 || error.status === 400)) return null;
+      throw error;
+    }
+    if (!Array.isArray(items)) return null;
+    const match = items.find((item) => {
+      if (item.type !== "page" || !item.id) return false;
+      const composed = [item.folderPath, item.fileName].filter(Boolean).join("/");
+      return composed === wikiPath;
+    });
+    return match?.id ? { id: match.id, path: wikiPath } : null;
+  }
+  async findPageBySearch(siteId, wikiPath, locale) {
+    const query = new URLSearchParams({
+      path: wikiPath,
+      locales: locale,
+      limit: "20",
+      orderBy: "path",
+      orderByDirection: "asc"
+    });
+    const data = await this.http.request("GET", `/_api/sites/${siteId}/pages/search?${query.toString()}`);
+    const hit = data.results?.find((item) => item.path === wikiPath && item.locale === locale && item.id);
+    return hit?.id ? { id: hit.id, path: wikiPath } : null;
+  }
+};
+
+// src/api/sites-api.ts
+var SitesApi = class {
+  constructor(http) {
+    this.http = http;
+  }
+  async whoami() {
+    const data = await this.http.request("GET", "/_api/users/whoami");
+    const name = stringField(data, "name") || stringField(data, "email") || stringField(data, "id");
+    return name || "\u5DF2\u8BA4\u8BC1";
+  }
+  async getSite(siteIdOrHostname) {
+    const data = await this.http.request("GET", `/_api/sites/${encodeURIComponent(siteIdOrHostname)}`);
+    if (!data?.id) throw new Error("\u7AD9\u70B9\u54CD\u5E94\u91CC\u6CA1\u6709 id");
+    return data;
+  }
+  async listSites() {
+    const data = await this.http.request("GET", "/_api/sites");
+    if (!Array.isArray(data)) throw new Error("\u7AD9\u70B9\u5217\u8868\u683C\u5F0F\u65E0\u6CD5\u8BC6\u522B");
+    return data.filter(isWikiSite).sort((a, b) => siteLabel(a).localeCompare(siteLabel(b), "zh"));
+  }
+};
 function isWikiSite(value) {
   return typeof value === "object" && value !== null && typeof value.id === "string" && value.id.trim() !== "";
 }
@@ -205,6 +237,47 @@ function siteLabel(site) {
   const name = title && hostname && title !== hostname ? `${title}\uFF08${hostname}\uFF09` : title || hostname || site.id;
   return site.isEnabled === false ? `${name}\uFF08\u5DF2\u505C\u7528\uFF09` : name;
 }
+function stringField(data, key) {
+  const value = data[key];
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+
+// src/api/wiki-client.ts
+var WikiJsClient = class {
+  constructor(baseUrl, apiToken, transport = obsidianTransport) {
+    this.http = new WikiHttpClient(baseUrl, apiToken, transport);
+    this.sites = new SitesApi(this.http);
+    this.pages = new PagesApi(this.http);
+    this.assets = new AssetsApi(this.http);
+  }
+  whoami() {
+    return this.sites.whoami();
+  }
+  getSite(siteIdOrHostname) {
+    return this.sites.getSite(siteIdOrHostname);
+  }
+  listSites() {
+    return this.sites.listSites();
+  }
+  getPage(siteId, pageId) {
+    return this.pages.getPage(siteId, pageId);
+  }
+  createPage(siteId, page) {
+    return this.pages.createPage(siteId, page);
+  }
+  updatePage(siteId, pageId, page) {
+    return this.pages.updatePage(siteId, pageId, page);
+  }
+  queueRender(siteId, pageId) {
+    return this.pages.queueRender(siteId, pageId);
+  }
+  findPage(siteId, wikiPath, locale) {
+    return this.pages.findPage(siteId, wikiPath, locale);
+  }
+  uploadAsset(siteId, fileName, bytes, mime, folderPath, locale) {
+    return this.assets.uploadAsset(siteId, fileName, bytes, mime, folderPath, locale);
+  }
+};
 
 // src/settings.ts
 var import_obsidian2 = require("obsidian");
@@ -2944,6 +3017,73 @@ function hex(buffer) {
   return Array.from(new Uint8Array(buffer)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// src/types/identity.ts
+function parseDocumentIdentity(value) {
+  if (!isRecord(value)) return null;
+  const documentId = scalarString(value.documentId);
+  const version = scalarString(value.version);
+  const pageKey = scalarString(value.pageKey);
+  if (!documentId || !version || !pageKey || typeof value.locale !== "string") return null;
+  return { documentId, version, locale: value.locale, pageKey };
+}
+function legacyDocumentIdentity(localPath, remotePath) {
+  const pageKey = remotePath || localPath;
+  return {
+    documentId: `legacy:${localPath}`,
+    version: "1",
+    locale: "",
+    pageKey
+  };
+}
+function scalarString(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : void 0;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return void 0;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/storage/records.ts
+function isUnchangedPage(record, siteId, wikiPath, contentHash) {
+  return Boolean(
+    record && record.siteId === siteId && record.remotePageId && record.lastSyncedLocalHash === contentHash && record.remotePath === wikiPath && record.status === "synced"
+  );
+}
+function syncedPageRecord(input) {
+  return {
+    identity: input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
+    localPath: input.localPath,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId,
+    lastSyncedLocalHash: input.localHash,
+    // Live sync does not receive a remote content hash, so this stays empty.
+    lastSyncedRemoteHash: "",
+    lastSyncedAt: input.syncedAt,
+    status: "synced"
+  };
+}
+function errorPageRecord(input) {
+  const sameSite = input.previous?.siteId === input.siteId;
+  return {
+    identity: input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
+    localPath: input.localPath,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: sameSite ? input.previous?.remotePageId : void 0,
+    lastSyncedLocalHash: input.previous?.lastSyncedLocalHash ?? "",
+    lastSyncedRemoteHash: sameSite ? input.previous?.lastSyncedRemoteHash ?? "" : "",
+    remoteRevisionId: sameSite ? input.previous?.remoteRevisionId : void 0,
+    lastSyncedAt: input.previous?.lastSyncedAt ?? 0,
+    status: "error",
+    lastError: input.message
+  };
+}
+
 // src/sync/engine.ts
 var FORMAT_VERSION = 2;
 var MAX_ASSET_BYTES = 10 * 1024 * 1024;
@@ -3011,7 +3151,7 @@ async function syncOne(app, client, settings, store, site, file, frontmatter, wi
       })
     );
     const existing = store.records[file.path];
-    if (existing?.siteId === siteId && existing.pageId && existing.contentHash === contentHash && existing.wikiPath === wikiPath && existing.status === "synced") {
+    if (isUnchangedPage(existing, siteId, wikiPath, contentHash)) {
       return { localPath: file.path, wikiPath, action: "skipped", message: "\u5185\u5BB9\u6CA1\u6709\u53D8\u5316" };
     }
     const warnings = [];
@@ -3050,15 +3190,15 @@ async function syncOne(app, client, settings, store, site, file, frontmatter, wi
         }
       }
     }
-    store.records[file.path] = {
+    store.records[file.path] = syncedPageRecord({
+      previous: existing,
       localPath: file.path,
       siteId,
-      pageId: saved.page.id,
-      wikiPath: saved.page.path || wikiPath,
-      contentHash,
-      lastSyncTime: Date.now(),
-      status: "synced"
-    };
+      remotePath: saved.page.path || wikiPath,
+      remotePageId: saved.page.id,
+      localHash: contentHash,
+      syncedAt: Date.now()
+    });
     await store.persist();
     return {
       localPath: file.path,
@@ -3069,22 +3209,19 @@ async function syncOne(app, client, settings, store, site, file, frontmatter, wi
   } catch (error) {
     const message = errorMessage(error);
     const previous = store.records[file.path];
-    store.records[file.path] = {
+    store.records[file.path] = errorPageRecord({
+      previous,
       localPath: file.path,
       siteId,
-      pageId: previous?.siteId === siteId ? previous.pageId : void 0,
-      wikiPath,
-      contentHash: previous?.contentHash ?? "",
-      lastSyncTime: previous?.lastSyncTime ?? 0,
-      status: "error",
-      lastError: message
-    };
+      remotePath: wikiPath,
+      message
+    });
     await store.persist();
     return { localPath: file.path, wikiPath, action: "error", message };
   }
 }
 async function reusablePageId(client, siteId, existing, locale, warnings) {
-  const pageId = existing?.siteId === siteId ? existing.pageId : void 0;
+  const pageId = existing?.siteId === siteId ? existing.remotePageId : void 0;
   if (!pageId) return void 0;
   try {
     const remote = await client.getPage(siteId, pageId);
@@ -3240,7 +3377,7 @@ function settingsForSave(settings, tokenIsSecret) {
   return tokenIsSecret ? settingsWithoutToken(settings) : settings;
 }
 
-// src/types.ts
+// src/types/stored.ts
 var DEFAULT_SETTINGS = {
   baseUrl: "https://book.selflove.top",
   apiToken: "",
@@ -3250,6 +3387,144 @@ var DEFAULT_SETTINGS = {
   assetFolder: "attachments",
   queueServerRender: true
 };
+var SCHEMA_VERSION = 1;
+
+// src/storage/migrate.ts
+var PAGE_STATUSES = ["synced", "local-changed", "remote-changed", "conflict", "error"];
+function migrateStoredData(raw) {
+  if (raw == null) {
+    return { data: emptyData(), changed: false };
+  }
+  if (!isRecord2(raw)) {
+    return { data: emptyData(), changed: true };
+  }
+  const version = raw.schemaVersion;
+  if (typeof version === "number" && version > SCHEMA_VERSION) {
+    return { data: raw, changed: false };
+  }
+  const records = migrateRecords(raw.records);
+  const history = migrateHistory(raw.syncHistory);
+  const changed = version !== SCHEMA_VERSION || records.changed || history.changed;
+  return {
+    data: {
+      schemaVersion: SCHEMA_VERSION,
+      settings: mergeSettings(raw.settings),
+      records: records.records,
+      assets: copyAssets(raw.assets),
+      ...history.entries ? { syncHistory: history.entries } : {}
+    },
+    changed
+  };
+}
+function emptyData() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    settings: { ...DEFAULT_SETTINGS },
+    records: {},
+    assets: {}
+  };
+}
+function mergeSettings(raw) {
+  const source = isRecord2(raw) ? raw : {};
+  return {
+    ...DEFAULT_SETTINGS,
+    ...pickSettings(source)
+  };
+}
+function pickSettings(source) {
+  const settings = {};
+  if (typeof source.baseUrl === "string") settings.baseUrl = source.baseUrl;
+  if (typeof source.apiToken === "string") settings.apiToken = source.apiToken;
+  if (typeof source.siteId === "string") settings.siteId = source.siteId;
+  if (typeof source.locale === "string") settings.locale = source.locale;
+  if (source.publishState === "draft" || source.publishState === "published") settings.publishState = source.publishState;
+  if (typeof source.assetFolder === "string") settings.assetFolder = source.assetFolder;
+  if (typeof source.queueServerRender === "boolean") settings.queueServerRender = source.queueServerRender;
+  return settings;
+}
+function migrateRecords(raw) {
+  if (raw == null) return { records: {}, changed: false };
+  if (!isRecord2(raw)) return { records: {}, changed: true };
+  const records = {};
+  let changed = false;
+  for (const [key, value] of Object.entries(raw)) {
+    const upgraded = upgradeRecord(key, value);
+    if (!upgraded) {
+      changed = true;
+      continue;
+    }
+    records[key] = upgraded.record;
+    if (upgraded.changed) changed = true;
+  }
+  return { records, changed };
+}
+function upgradeRecord(key, value) {
+  if (!isRecord2(value)) return null;
+  if (isCurrentRecord(value)) return { record: value, changed: false };
+  const localPath = typeof value.localPath === "string" ? value.localPath : key;
+  const remotePath = typeof value.remotePath === "string" ? value.remotePath : typeof value.wikiPath === "string" ? value.wikiPath : "";
+  const remotePageId = firstString(value.remotePageId, value.pageId);
+  const lastSyncedLocalHash = firstString(value.lastSyncedLocalHash, value.contentHash) ?? "";
+  const lastSyncedRemoteHash = typeof value.lastSyncedRemoteHash === "string" ? value.lastSyncedRemoteHash : "";
+  const lastSyncedAt = typeof value.lastSyncedAt === "number" ? value.lastSyncedAt : typeof value.lastSyncTime === "number" ? value.lastSyncTime : 0;
+  const identity = parseDocumentIdentity(value.identity) ?? legacyDocumentIdentity(localPath, remotePath);
+  const record = {
+    identity,
+    localPath,
+    remotePath,
+    lastSyncedLocalHash,
+    lastSyncedRemoteHash,
+    lastSyncedAt,
+    status: normalizeStatus(value.status)
+  };
+  const siteId = typeof value.siteId === "string" ? value.siteId : void 0;
+  if (siteId) record.siteId = siteId;
+  if (remotePageId) record.remotePageId = remotePageId;
+  if (typeof value.remoteRevisionId === "string" && value.remoteRevisionId) record.remoteRevisionId = value.remoteRevisionId;
+  if (typeof value.lastError === "string") record.lastError = value.lastError;
+  return { record, changed: true };
+}
+function isCurrentRecord(value) {
+  return parseDocumentIdentity(value.identity) !== null && typeof value.localPath === "string" && typeof value.remotePath === "string" && typeof value.lastSyncedLocalHash === "string" && typeof value.lastSyncedRemoteHash === "string" && typeof value.lastSyncedAt === "number" && isStatus(value.status) && !("wikiPath" in value) && !("pageId" in value) && !("contentHash" in value) && !("lastSyncTime" in value);
+}
+function copyAssets(raw) {
+  if (!isRecord2(raw)) return {};
+  const assets = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (isRecord2(value)) assets[key] = value;
+  }
+  return assets;
+}
+function migrateHistory(raw) {
+  if (raw == null) return { changed: false };
+  if (!Array.isArray(raw)) return { entries: [], changed: true };
+  const entries = [];
+  for (const item of raw) {
+    if (!isRecord2(item) || typeof item.at !== "number" || typeof item.localPath !== "string" || typeof item.action !== "string") {
+      continue;
+    }
+    const entry = { at: item.at, localPath: item.localPath, action: item.action };
+    if (typeof item.message === "string") entry.message = item.message;
+    entries.push(entry);
+  }
+  if (entries.length === raw.length) return { entries: raw, changed: false };
+  return { entries, changed: true };
+}
+function normalizeStatus(value) {
+  return isStatus(value) ? value : "error";
+}
+function isStatus(value) {
+  return typeof value === "string" && PAGE_STATUSES.includes(value);
+}
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return void 0;
+}
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 // src/ui/sync-view.ts
 var import_obsidian4 = require("obsidian");
@@ -3370,10 +3645,11 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
     });
   }
   async loadStoredData() {
-    const data = await this.loadData();
-    this.records = data?.records ?? {};
-    this.assets = data?.assets ?? {};
-    const settings = { ...DEFAULT_SETTINGS, ...data?.settings };
+    const migrated = migrateStoredData(await this.loadData());
+    this.records = migrated.data.records;
+    this.assets = migrated.data.assets;
+    this.syncHistory = migrated.data.syncHistory;
+    const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };
     let stripLegacy = false;
     try {
       const adopted = adoptLegacyToken(this.requireSecretStorage(), settings.apiToken);
@@ -3388,7 +3664,7 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
       return;
     }
     this.settings = settings;
-    if (stripLegacy || this.bindExistingRecordsToSite()) await this.persist();
+    if (stripLegacy || migrated.changed || this.bindExistingRecordsToSite()) await this.persist();
   }
   /** Save a token into SecretStorage and keep it out of data.json. */
   async setApiToken(value) {
@@ -3414,10 +3690,12 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
   }
   async persist() {
     const data = {
+      schemaVersion: SCHEMA_VERSION,
       settings: settingsForSave(this.settings, this.tokenIsSecret),
       records: this.records,
       assets: this.assets
     };
+    if (this.syncHistory) data.syncHistory = this.syncHistory;
     await this.saveData(data);
   }
   requireSecretStorage() {
