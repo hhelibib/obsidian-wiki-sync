@@ -2,6 +2,7 @@ import { Notice, Plugin, TFile } from "obsidian";
 import { WikiHttpError, WikiJsClient, explainWikiError, isSystemApiKey } from "./api/wiki-client";
 import { WikiSyncSettingTab } from "./settings";
 import { syncFiles } from "./sync/engine";
+import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage } from "./token-store";
 import { DEFAULT_SETTINGS, type StoredData, type SyncReport, type WikiSyncSettings } from "./types";
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
 
@@ -11,6 +12,9 @@ export default class WikiSyncPlugin extends Plugin {
   assets: StoredData["assets"] = {};
   lastReport: SyncReport | null = null;
   private syncing = false;
+  private tokenWrite: Promise<void> = Promise.resolve();
+  /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
+  private tokenIsSecret = false;
 
   async onload(): Promise<void> {
     await this.loadStoredData();
@@ -49,19 +53,64 @@ export default class WikiSyncPlugin extends Plugin {
 
   async loadStoredData(): Promise<void> {
     const data = (await this.loadData()) as Partial<StoredData> | null;
-    this.settings = { ...DEFAULT_SETTINGS, ...data?.settings };
     this.records = data?.records ?? {};
     this.assets = data?.assets ?? {};
-    if (this.bindExistingRecordsToSite()) await this.persist();
+    const settings = { ...DEFAULT_SETTINGS, ...data?.settings };
+    let stripLegacy = false;
+    try {
+      const adopted = adoptLegacyToken(this.requireSecretStorage(), settings.apiToken);
+      settings.apiToken = adopted.token;
+      stripLegacy = adopted.stripLegacy;
+      this.tokenIsSecret = true;
+    } catch (error) {
+      console.error("Wiki Sync could not access secret storage");
+      new Notice(error instanceof Error ? error.message : "无法读取密钥存储");
+      this.tokenIsSecret = false;
+      this.settings = settings;
+      return;
+    }
+    this.settings = settings;
+    if (stripLegacy || this.bindExistingRecordsToSite()) await this.persist();
+  }
+
+  /** Save a token into SecretStorage and keep it out of data.json. */
+  async setApiToken(value: string): Promise<void> {
+    const token = value.trim();
+    const previous = this.settings.apiToken;
+    this.settings.apiToken = token;
+    const write = this.tokenWrite.then(async () => {
+      if (this.settings.apiToken !== token) return;
+      try {
+        storeToken(this.requireSecretStorage(), token);
+        this.tokenIsSecret = true;
+        await this.persist();
+      } catch (error) {
+        if (this.settings.apiToken === token) this.settings.apiToken = previous;
+        throw error;
+      }
+    });
+    this.tokenWrite = write.then(
+      () => undefined,
+      () => undefined,
+    );
+    await write;
   }
 
   async persist(): Promise<void> {
     const data: StoredData = {
-      settings: this.settings,
+      settings: settingsForSave(this.settings, this.tokenIsSecret),
       records: this.records,
       assets: this.assets,
     };
     await this.saveData(data);
+  }
+
+  private requireSecretStorage(): TokenSecretStorage {
+    const storage = this.app.secretStorage as TokenSecretStorage | undefined;
+    if (!storage || typeof storage.getSecret !== "function" || typeof storage.setSecret !== "function") {
+      throw new Error("当前 Obsidian 不支持密钥存储，请升级到 1.11.5 或更高版本");
+    }
+    return storage;
   }
 
   async testConnection(): Promise<string> {
