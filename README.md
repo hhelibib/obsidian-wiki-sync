@@ -2,7 +2,7 @@
 
 把 Obsidian 笔记推送到自建 [Wiki.js 3](https://js.wiki/) 站点。只上传写了 `wikiPath` 的 Markdown 笔记，方向是本地到 Wiki，不会从 Wiki 拉回，也不会删除远端页面。
 
-需要 Obsidian 1.5.0 及以上。接口是 Wiki.js 3 的 REST（`/_api`），不是 2.x 的 GraphQL。
+需要 Obsidian 1.11.5 及以上。接口是 Wiki.js 3 的 REST（`/_api`），不是 2.x 的 GraphQL。
 
 ## 安装
 
@@ -28,7 +28,7 @@ npm run build
 | 选项 | 说明 |
 | --- | --- |
 | Wiki.js 地址 | 站点根地址，例如 `https://book.selflove.top`，不要带 `/_api` |
-| 个人访问令牌 | 在 Wiki.js 个人资料的 Access Tokens 里新建，不要用管理后台的 API Key。只保存在本机插件数据里 |
+| 个人访问令牌 | 在 Wiki.js 个人资料的 Access Tokens 里新建，不要用管理后台的 API Key。通过 Obsidian 的 SecretStorage 保存在本机密钥库，不写入 `data.json` |
 | 当前站点 | 从实例拉取站点列表后选择同步目标。点「刷新」重新拉取 |
 | 默认语言 | 留空则用站点主语言。笔记可用 `wikiLocale` 覆盖。Wiki.js 3 的简体中文一般是 `zh-CN`；只写 `zh` 且站点只启用了 `zh-CN` 时会自动对齐。对不上已启用语言时，同步会失败，而不会再报成功 |
 | 默认发布状态 | `published` 或 `draft` |
@@ -36,7 +36,7 @@ npm run build
 | 排队服务器渲染 | 保存后请求 Wiki.js 用官方 Markdown 管道重渲染 |
 | 测试连接 | 校验 Token，并在还没选站点时解析当前域名对应的站点 |
 
-本机插件数据写在 `data.json`（Wiki.js 地址、个人访问令牌、站点 ID 和同步记录）。这个文件已在 `.gitignore` 里，不要提交。字段结构见 [`data.example.json`](data.example.json)，里面只有占位值。
+本机插件数据写在 `data.json`（Wiki.js 地址、站点 ID 和同步记录）。个人访问令牌不在这个文件里：插件用 Obsidian 1.11.4 引入的 `app.secretStorage` 保存它，桌面端从 1.11.5 起由操作系统加密落盘（Linux 需要 kwallet 或 gnome-libsecret）。升级后如果 `data.json` 里还有旧令牌，启动时会迁入密钥存储并清空该字段。密钥存在本机，按库分开，不随 `data.json` 同步。`data.json` 已在 `.gitignore` 里，不要提交。字段结构见 [`data.example.json`](data.example.json)，其中令牌为空。
 
 列出站点需要 Token 具备 `manage:sites`、`access:admin` 或 `manage:system` 之一。没有这些权限时，列表拉不下来，可以手动填写站点 UUID。留空时，同步会使用当前域名对应的站点。
 

@@ -209,9 +209,9 @@ function siteLabel(site) {
 // src/settings.ts
 var import_obsidian2 = require("obsidian");
 var RELOAD_SITES = "wiki-sync-reload-sites";
+var TOKEN_SETTING_DESC = "\u5728 Wiki.js \u4E2A\u4EBA\u8D44\u6599\u7684 Access Tokens \u91CC\u65B0\u5EFA\uFF0C\u52FE\u9009 pages:write \u548C assets:write\u3002\u4E0D\u8981\u586B\u7BA1\u7406\u540E\u53F0\u7684 API Key\u3002\u4EE4\u724C\u4FDD\u5B58\u5728 Obsidian \u5BC6\u94A5\u5B58\u50A8\u4E2D\uFF0C\u4E0D\u4F1A\u5199\u5165 data.json\u3002";
 var SETTING_KEYS = [
   "baseUrl",
-  "apiToken",
   "siteId",
   "locale",
   "publishState",
@@ -226,13 +226,7 @@ function renderWikiSettings(container, plugin) {
       await plugin.persist();
     })
   );
-  new import_obsidian2.Setting(container).setName("\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C").setDesc("\u5728 Wiki.js \u4E2A\u4EBA\u8D44\u6599\u7684 Access Tokens \u91CC\u65B0\u5EFA\uFF0C\u52FE\u9009 pages:write \u548C assets:write\u3002\u4E0D\u8981\u586B\u7BA1\u7406\u540E\u53F0\u7684 API Key\uFF0C\u90A3\u79CD\u4EE4\u724C\u4E0D\u80FD\u4FDD\u5B58\u9875\u9762\u3002").addText((text) => {
-    text.inputEl.type = "password";
-    text.setPlaceholder("Bearer token").setValue(plugin.settings.apiToken).onChange(async (value) => {
-      plugin.settings.apiToken = value.trim();
-      await plugin.persist();
-    });
-  });
+  addTokenSetting(new import_obsidian2.Setting(container), plugin);
   addSiteSetting(new import_obsidian2.Setting(container), plugin);
   new import_obsidian2.Setting(container).setName("\u9ED8\u8BA4\u8BED\u8A00").setDesc("\u7559\u7A7A\u5219\u7528\u7AD9\u70B9\u4E3B\u8BED\u8A00\u3002\u7B14\u8BB0\u53EF\u7528 wikiLocale \u8986\u76D6\u3002Wiki.js 3 \u7684\u7B80\u4F53\u4E2D\u6587\u4E00\u822C\u662F zh-CN\uFF1B\u53EA\u5199 zh \u4E14\u7AD9\u70B9\u53EA\u542F\u7528\u4E86 zh-CN \u65F6\uFF0C\u4F1A\u81EA\u52A8\u5BF9\u9F50\uFF0C\u5426\u5219\u9875\u9762\u4E0D\u4F1A\u51FA\u73B0\u5728\u7F51\u7AD9\u4E0A\u3002").addText(
     (text) => text.setPlaceholder("\u7559\u7A7A\u4F7F\u7528\u7AD9\u70B9\u4E3B\u8BED\u8A00").setValue(plugin.settings.locale).onChange(async (value) => {
@@ -308,8 +302,8 @@ var WikiSyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       },
       {
         name: "\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C",
-        desc: "\u5728\u4E2A\u4EBA\u8D44\u6599\u7684 Access Tokens \u91CC\u65B0\u5EFA\uFF0C\u52FE\u9009 pages:write \u548C assets:write\u3002\u4E0D\u8981\u586B\u7BA1\u7406\u540E\u53F0\u7684 API Key\u3002",
-        control: { type: "text", key: "apiToken", placeholder: "Bearer token" }
+        desc: TOKEN_SETTING_DESC,
+        render: (setting) => addTokenSetting(setting, this.plugin)
       },
       {
         name: "\u5F53\u524D\u7AD9\u70B9",
@@ -365,6 +359,19 @@ var WikiSyncSettingTab = class extends import_obsidian2.PluginSettingTab {
     renderWikiSettings(this.containerEl, this.plugin);
   }
 };
+function addTokenSetting(setting, plugin) {
+  setting.setName("\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C").setDesc(TOKEN_SETTING_DESC).addText((text) => {
+    text.inputEl.type = "password";
+    text.inputEl.autocomplete = "off";
+    text.setPlaceholder("Bearer token").setValue(plugin.settings.apiToken).onChange(async (value) => {
+      try {
+        await plugin.setApiToken(value);
+      } catch (error) {
+        new import_obsidian2.Notice(error instanceof Error ? error.message : "\u65E0\u6CD5\u4FDD\u5B58\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C");
+      }
+    });
+  });
+}
 function addSiteSetting(setting, plugin) {
   setting.setName("\u5F53\u524D\u7AD9\u70B9").setDesc("\u6253\u5F00\u8BBE\u7F6E\u65F6\u62C9\u53D6\u7AD9\u70B9\u5217\u8868\u3002\u5207\u6362\u540E\uFF0C\u540C\u6B65\u4F1A\u53D1\u5230\u9009\u4E2D\u7684\u7AD9\u70B9\u3002");
   let dropdown;
@@ -473,9 +480,6 @@ function assignSetting(settings, key, value) {
   switch (key) {
     case "baseUrl":
       settings.baseUrl = String(value ?? "").trim().replace(/\/+$/, "");
-      break;
-    case "apiToken":
-      settings.apiToken = String(value ?? "").trim();
       break;
     case "siteId":
       settings.siteId = String(value ?? "").trim();
@@ -3217,6 +3221,25 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// src/token-store.ts
+var WIKI_TOKEN_SECRET_ID = "wiki-sync-api-token";
+function adoptLegacyToken(storage, legacyToken, secretId = WIKI_TOKEN_SECRET_ID) {
+  const legacy = (legacyToken ?? "").trim();
+  const stored = (storage.getSecret(secretId) ?? "").trim();
+  if (!legacy) return { token: stored, stripLegacy: false };
+  if (!stored) storage.setSecret(secretId, legacy);
+  return { token: stored || legacy, stripLegacy: true };
+}
+function storeToken(storage, token, secretId = WIKI_TOKEN_SECRET_ID) {
+  storage.setSecret(secretId, token.trim());
+}
+function settingsWithoutToken(settings) {
+  return { ...settings, apiToken: "" };
+}
+function settingsForSave(settings, tokenIsSecret) {
+  return tokenIsSecret ? settingsWithoutToken(settings) : settings;
+}
+
 // src/types.ts
 var DEFAULT_SETTINGS = {
   baseUrl: "https://book.selflove.top",
@@ -3308,6 +3331,9 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
     this.assets = {};
     this.lastReport = null;
     this.syncing = false;
+    this.tokenWrite = Promise.resolve();
+    /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
+    this.tokenIsSecret = false;
   }
   async onload() {
     await this.loadStoredData();
@@ -3345,18 +3371,61 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
   }
   async loadStoredData() {
     const data = await this.loadData();
-    this.settings = { ...DEFAULT_SETTINGS, ...data?.settings };
     this.records = data?.records ?? {};
     this.assets = data?.assets ?? {};
-    if (this.bindExistingRecordsToSite()) await this.persist();
+    const settings = { ...DEFAULT_SETTINGS, ...data?.settings };
+    let stripLegacy = false;
+    try {
+      const adopted = adoptLegacyToken(this.requireSecretStorage(), settings.apiToken);
+      settings.apiToken = adopted.token;
+      stripLegacy = adopted.stripLegacy;
+      this.tokenIsSecret = true;
+    } catch (error) {
+      console.error("Wiki Sync could not access secret storage");
+      new import_obsidian5.Notice(error instanceof Error ? error.message : "\u65E0\u6CD5\u8BFB\u53D6\u5BC6\u94A5\u5B58\u50A8");
+      this.tokenIsSecret = false;
+      this.settings = settings;
+      return;
+    }
+    this.settings = settings;
+    if (stripLegacy || this.bindExistingRecordsToSite()) await this.persist();
+  }
+  /** Save a token into SecretStorage and keep it out of data.json. */
+  async setApiToken(value) {
+    const token = value.trim();
+    const previous = this.settings.apiToken;
+    this.settings.apiToken = token;
+    const write = this.tokenWrite.then(async () => {
+      if (this.settings.apiToken !== token) return;
+      try {
+        storeToken(this.requireSecretStorage(), token);
+        this.tokenIsSecret = true;
+        await this.persist();
+      } catch (error) {
+        if (this.settings.apiToken === token) this.settings.apiToken = previous;
+        throw error;
+      }
+    });
+    this.tokenWrite = write.then(
+      () => void 0,
+      () => void 0
+    );
+    await write;
   }
   async persist() {
     const data = {
-      settings: this.settings,
+      settings: settingsForSave(this.settings, this.tokenIsSecret),
       records: this.records,
       assets: this.assets
     };
     await this.saveData(data);
+  }
+  requireSecretStorage() {
+    const storage = this.app.secretStorage;
+    if (!storage || typeof storage.getSecret !== "function" || typeof storage.setSecret !== "function") {
+      throw new Error("\u5F53\u524D Obsidian \u4E0D\u652F\u6301\u5BC6\u94A5\u5B58\u50A8\uFF0C\u8BF7\u5347\u7EA7\u5230 1.11.5 \u6216\u66F4\u9AD8\u7248\u672C");
+    }
+    return storage;
   }
   async testConnection() {
     this.assertConfigured();

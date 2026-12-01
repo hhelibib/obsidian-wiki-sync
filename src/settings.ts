@@ -14,9 +14,11 @@ import type { WikiSyncSettings } from "./types";
 
 const RELOAD_SITES = "wiki-sync-reload-sites";
 
+const TOKEN_SETTING_DESC =
+  "在 Wiki.js 个人资料的 Access Tokens 里新建，勾选 pages:write 和 assets:write。不要填管理后台的 API Key。令牌保存在 Obsidian 密钥存储中，不会写入 data.json。";
+
 const SETTING_KEYS = [
   "baseUrl",
-  "apiToken",
   "siteId",
   "locale",
   "publishState",
@@ -39,16 +41,7 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
       }),
     );
 
-  new Setting(container)
-    .setName("个人访问令牌")
-    .setDesc("在 Wiki.js 个人资料的 Access Tokens 里新建，勾选 pages:write 和 assets:write。不要填管理后台的 API Key，那种令牌不能保存页面。")
-    .addText((text) => {
-      text.inputEl.type = "password";
-      text.setPlaceholder("Bearer token").setValue(plugin.settings.apiToken).onChange(async (value) => {
-        plugin.settings.apiToken = value.trim();
-        await plugin.persist();
-      });
-    });
+  addTokenSetting(new Setting(container), plugin);
 
   addSiteSetting(new Setting(container), plugin);
 
@@ -156,8 +149,8 @@ export class WikiSyncSettingTab extends PluginSettingTab {
       },
       {
         name: "个人访问令牌",
-        desc: "在个人资料的 Access Tokens 里新建，勾选 pages:write 和 assets:write。不要填管理后台的 API Key。",
-        control: { type: "text", key: "apiToken", placeholder: "Bearer token" },
+        desc: TOKEN_SETTING_DESC,
+        render: (setting) => addTokenSetting(setting, this.plugin),
       },
       {
         name: "当前站点",
@@ -213,6 +206,20 @@ export class WikiSyncSettingTab extends PluginSettingTab {
   override display(): void {
     renderWikiSettings(this.containerEl, this.plugin);
   }
+}
+
+function addTokenSetting(setting: Setting, plugin: WikiSyncPlugin): void {
+  setting.setName("个人访问令牌").setDesc(TOKEN_SETTING_DESC).addText((text) => {
+    text.inputEl.type = "password";
+    text.inputEl.autocomplete = "off";
+    text.setPlaceholder("Bearer token").setValue(plugin.settings.apiToken).onChange(async (value) => {
+      try {
+        await plugin.setApiToken(value);
+      } catch (error) {
+        new Notice(error instanceof Error ? error.message : "无法保存个人访问令牌");
+      }
+    });
+  });
 }
 
 function addSiteSetting(setting: Setting, plugin: WikiSyncPlugin): void {
@@ -336,9 +343,6 @@ function assignSetting(settings: WikiSyncSettings, key: SettingKey, value: unkno
   switch (key) {
     case "baseUrl":
       settings.baseUrl = String(value ?? "").trim().replace(/\/+$/, "");
-      break;
-    case "apiToken":
-      settings.apiToken = String(value ?? "").trim();
       break;
     case "siteId":
       settings.siteId = String(value ?? "").trim();
