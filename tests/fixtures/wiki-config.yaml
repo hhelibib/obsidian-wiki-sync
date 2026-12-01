@@ -1,0 +1,14 @@
+strategy: hybrid
+siteId: example-site
+defaultLocale: zh-CN
+remotePrefix: docs
+rules:
+  - match: journal/**
+    strategy: separate
+    remotePrefix: diary
+    locale: zh-CN
+  - match: notes/**
+    strategy: same
+  - match: archive/**
+    strategy: separate
+    siteId: archive-site

@@ -1,3 +1,6 @@
+import type { DocumentIdentity } from "./identity";
+import type { SyncHistoryEntry } from "./sync";
+
 export interface WikiSyncSettings {
   baseUrl: string;
   apiToken: string;
@@ -18,14 +21,21 @@ export const DEFAULT_SETTINGS: WikiSyncSettings = {
   queueServerRender: true,
 };
 
+export const SCHEMA_VERSION = 1;
+
+export type PageSyncStatus = "synced" | "local-changed" | "remote-changed" | "conflict" | "error";
+
 export interface PageRecord {
-  localPath: string;
+  identity: DocumentIdentity;
   siteId?: string;
-  pageId?: string;
-  wikiPath: string;
-  contentHash: string;
-  lastSyncTime: number;
-  status: "synced" | "error";
+  localPath: string;
+  remotePath: string;
+  remotePageId?: string;
+  lastSyncedLocalHash: string;
+  lastSyncedRemoteHash: string;
+  remoteRevisionId?: string;
+  lastSyncedAt: number;
+  status: PageSyncStatus;
   lastError?: string;
 }
 
@@ -40,27 +50,9 @@ export interface AssetRecord {
 }
 
 export interface StoredData {
+  schemaVersion: number;
   settings: WikiSyncSettings;
   records: Record<string, PageRecord>;
   assets: Record<string, AssetRecord>;
-}
-
-export type SyncAction = "created" | "updated" | "skipped" | "error";
-
-export interface SyncItemResult {
-  localPath: string;
-  wikiPath?: string;
-  action: SyncAction;
-  message?: string;
-}
-
-export interface SyncReport {
-  startedAt: number;
-  finishedAt: number;
-  created: number;
-  updated: number;
-  skipped: number;
-  ignored: number;
-  failed: number;
-  items: SyncItemResult[];
+  syncHistory?: SyncHistoryEntry[];
 }
