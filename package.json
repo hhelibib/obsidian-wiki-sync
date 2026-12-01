@@ -1,6 +1,6 @@
 {
   "name": "obsidian-wiki-sync",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "description": "Push Obsidian notes to a Wiki.js 3 site.",
   "private": true,
   "scripts": {

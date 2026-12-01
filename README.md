@@ -36,6 +36,8 @@ npm run build
 | 排队服务器渲染 | 保存后请求 Wiki.js 用官方 Markdown 管道重渲染 |
 | 测试连接 | 校验 Token，并在还没选站点时解析当前域名对应的站点 |
 
+本机插件数据写在 `data.json`（Wiki.js 地址、个人访问令牌、站点 ID 和同步记录）。这个文件已在 `.gitignore` 里，不要提交。字段结构见 [`data.example.json`](data.example.json)，里面只有占位值。
+
 列出站点需要 Token 具备 `manage:sites`、`access:admin` 或 `manage:system` 之一。没有这些权限时，列表拉不下来，可以手动填写站点 UUID。留空时，同步会使用当前域名对应的站点。
 
 管理后台「API Access」里创建的 API Key 只能代表用户组，Wiki.js 会拒绝用它保存页面。同步要用登录账号自己的个人访问令牌，至少勾选：

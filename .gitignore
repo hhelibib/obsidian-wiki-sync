@@ -1,2 +1,5 @@
 node_modules/
 *.map
+
+# Local Obsidian plugin data (token, site id, sync records). Never commit.
+data.json

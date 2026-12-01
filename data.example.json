@@ -1,0 +1,33 @@
+{
+  "settings": {
+    "baseUrl": "https://wiki.example.com",
+    "apiToken": "",
+    "siteId": "",
+    "locale": "",
+    "publishState": "published",
+    "assetFolder": "attachments",
+    "queueServerRender": true
+  },
+  "records": {
+    "notes/example.md": {
+      "localPath": "notes/example.md",
+      "siteId": "00000000-0000-4000-8000-000000000000",
+      "pageId": "00000000-0000-4000-8000-000000000001",
+      "wikiPath": "example/page",
+      "contentHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "lastSyncTime": 0,
+      "status": "synced"
+    }
+  },
+  "assets": {
+    "attachments/example.png": {
+      "localPath": "attachments/example.png",
+      "siteId": "00000000-0000-4000-8000-000000000000",
+      "assetId": "00000000-0000-4000-8000-000000000002",
+      "folderPath": "attachments",
+      "fileName": "example.png",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "lastUploadTime": 0
+    }
+  }
+}
