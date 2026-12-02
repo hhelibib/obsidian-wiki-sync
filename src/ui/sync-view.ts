@@ -41,6 +41,7 @@ export class SyncView extends ItemView {
     const actions = root.createDiv({ cls: "wiki-sync-actions" });
     this.button(actions, "映射预览", () => this.plugin.previewMappings());
     this.button(actions, "Markdown 转换预览", () => this.plugin.previewConversion());
+    this.button(actions, "版本管理", () => this.plugin.activateVersionView());
     this.button(actions, "同步全部", () => this.plugin.syncAll());
     this.button(actions, "同步当前笔记", () => this.plugin.syncActive());
 

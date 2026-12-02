@@ -11,8 +11,27 @@ import { WikiSyncSettingTab } from "./settings";
 import { syncFiles } from "./sync/engine";
 import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage } from "./token-store";
 import { migrateStoredData } from "./storage/migrate";
-import { DEFAULT_SETTINGS, SCHEMA_VERSION, type StoredData, type SyncReport, type WikiSyncSettings } from "./types";
+import {
+  applyVersionCopy,
+  applyVersionPublishResult,
+  collectVersionFilePaths,
+  createDocumentVersion,
+  createEmptyManifest,
+  documentVaultFrom,
+  findVersion,
+  loadDocumentManifest,
+  loadDocumentManifests,
+  markTranslationsStale,
+  notesForVersionPublish,
+  planVersionCopy,
+  saveDocumentManifest,
+  transitionVersionStatus,
+  type LoadedDocumentManifest,
+  type VersionPublishOutcome,
+} from "./documents";
+import { DEFAULT_SETTINGS, SCHEMA_VERSION, VERSION_STATUSES, type StoredData, type SyncReport, type VersionStatus, type WikiSyncSettings } from "./types";
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
+import { VERSION_VIEW_TYPE, VersionView } from "./ui/version-view";
 
 export default class WikiSyncPlugin extends Plugin {
   settings: WikiSyncSettings = { ...DEFAULT_SETTINGS };
@@ -22,6 +41,8 @@ export default class WikiSyncPlugin extends Plugin {
   lastReport: SyncReport | null = null;
   lastMappingPreview: VaultMappingPreview | null = null;
   lastConversionPreview: ConversionPreviewResult | null = null;
+  documentManifests: LoadedDocumentManifest[] = [];
+  lastVersionOutcome: VersionPublishOutcome | null = null;
   private syncing = false;
   private tokenWrite: Promise<void> = Promise.resolve();
   /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
@@ -36,6 +57,7 @@ export default class WikiSyncPlugin extends Plugin {
       new Notice(`Wiki Sync 设置页注册失败：${error instanceof Error ? error.message : String(error)}`, 0);
     }
     this.registerView(SYNC_VIEW_TYPE, (leaf) => new SyncView(leaf, this));
+    this.registerView(VERSION_VIEW_TYPE, (leaf) => new VersionView(leaf, this));
     this.addRibbonIcon("upload", "Wiki.js 同步", () => {
       void this.activateView();
     });
@@ -58,6 +80,13 @@ export default class WikiSyncPlugin extends Plugin {
       name: "预览 Markdown 转换",
       callback: () => {
         void this.previewConversion();
+      },
+    });
+    this.addCommand({
+      id: "open-version-view",
+      name: "打开版本管理",
+      callback: () => {
+        void this.activateVersionView();
       },
     });
     this.addCommand({
@@ -320,6 +349,7 @@ export default class WikiSyncPlugin extends Plugin {
       }, files);
       await this.persist();
       const report = this.lastReport;
+      await this.touchTranslationsFromReport(report);
       notice.hide();
       new Notice(`同步完成：新建 ${report.created}，更新 ${report.updated}，冲突 ${report.conflicts}，远端已改 ${report.remoteChanged}，未覆盖 ${report.adopted}，失败 ${report.failed}`);
       this.refreshView();
@@ -336,6 +366,198 @@ export default class WikiSyncPlugin extends Plugin {
       const view = leaf.view;
       if (view instanceof SyncView) view.render();
     }
+    this.refreshVersionView();
+  }
+
+  private refreshVersionView(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(VERSION_VIEW_TYPE)) {
+      const view = leaf.view;
+      if (view instanceof VersionView) view.render();
+    }
+  }
+
+  private documentVault() {
+    return documentVaultFrom(this.app.vault.adapter, () => this.app.vault.getFiles().map((file) => file.path));
+  }
+
+  async refreshDocuments(): Promise<LoadedDocumentManifest[]> {
+    this.documentManifests = await loadDocumentManifests(this.documentVault());
+    this.refreshVersionView();
+    return this.documentManifests;
+  }
+
+  async activateVersionView(): Promise<void> {
+    await this.refreshDocuments();
+    const existing = this.app.workspace.getLeavesOfType(VERSION_VIEW_TYPE);
+    if (existing.length > 0) {
+      await this.app.workspace.revealLeaf(existing[0]);
+      this.refreshVersionView();
+      return;
+    }
+    const leaf = this.app.workspace.getRightLeaf(false);
+    if (!leaf) {
+      new Notice("无法打开版本管理");
+      return;
+    }
+    await leaf.setViewState({ type: VERSION_VIEW_TYPE, active: true });
+    await this.app.workspace.revealLeaf(leaf);
+  }
+
+  async createDocumentCollection(input: {
+    documentId: string;
+    title?: string;
+    sourceLocale?: string;
+    locales?: string[];
+  }): Promise<void> {
+    const documentId = input.documentId.trim();
+    if (!documentId) throw new Error("documentId 不能为空");
+    const vault = this.documentVault();
+    if (await loadDocumentManifest(vault, documentId)) {
+      throw new Error(`文档 ${documentId} 已存在`);
+    }
+    const manifest = createEmptyManifest({
+      documentId,
+      title: input.title,
+      sourceLocale: input.sourceLocale,
+      locales: input.locales,
+    });
+    await saveDocumentManifest(vault, manifest);
+    await this.refreshDocuments();
+    new Notice(`已创建文档集 ${manifest.documentId}`);
+  }
+
+  async createDocumentVersion(
+    documentId: string,
+    input: { versionId: string; localRoot?: string; remoteRoot?: string },
+  ): Promise<void> {
+    const vault = this.documentVault();
+    const loaded = await loadDocumentManifest(vault, documentId.trim());
+    if (!loaded) throw new Error(`找不到文档 ${documentId}`);
+    const next = createDocumentVersion(loaded.manifest, input);
+    await saveDocumentManifest(vault, next);
+    await this.refreshDocuments();
+    new Notice(`已创建版本 ${input.versionId.trim()}`);
+  }
+
+  async copyDocumentVersion(documentId: string, sourceVersion: string, targetVersion: string): Promise<void> {
+    const vault = this.documentVault();
+    const loaded = await loadDocumentManifest(vault, documentId.trim());
+    if (!loaded) throw new Error(`找不到文档 ${documentId}`);
+    const source = findVersion(loaded.manifest, sourceVersion.trim());
+    const allMarkdown = this.app.vault.getMarkdownFiles().map((file) => file.path);
+    const files = [];
+    for (const path of collectVersionFilePaths(source, allMarkdown)) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) continue;
+      files.push({ localPath: path, markdown: await this.app.vault.read(file) });
+    }
+    if (files.length === 0) throw new Error(`版本 ${sourceVersion} 下没有可复制的笔记`);
+    const plan = planVersionCopy(loaded.manifest, {
+      sourceVersion: sourceVersion.trim(),
+      targetVersion: targetVersion.trim(),
+      files,
+    });
+    await applyVersionCopy(vault, plan);
+    await this.refreshDocuments();
+    new Notice(`已复制 ${sourceVersion} 到 ${targetVersion}，共 ${plan.files.length} 篇，未改动源版本文件`);
+  }
+
+  async changeVersionStatus(documentId: string, versionId: string, status: string): Promise<void> {
+    const nextStatus = status.trim() as VersionStatus;
+    if (!(VERSION_STATUSES as readonly string[]).includes(nextStatus)) {
+      throw new Error("状态只能是 draft、active、maintenance、deprecated 或 archived");
+    }
+    const vault = this.documentVault();
+    const loaded = await loadDocumentManifest(vault, documentId.trim());
+    if (!loaded) throw new Error(`找不到文档 ${documentId}`);
+    const next = transitionVersionStatus(loaded.manifest, versionId.trim(), nextStatus);
+    await saveDocumentManifest(vault, next);
+    await this.refreshDocuments();
+    new Notice(`版本 ${versionId} 已改为 ${nextStatus}。归档不会删除历史内容。`);
+  }
+
+  async publishDocumentVersion(
+    documentId: string,
+    versionId: string,
+    options?: { locales?: string[]; setAsDefault?: boolean },
+  ): Promise<void> {
+    this.assertConfigured();
+    if (this.syncing) {
+      new Notice("同步正在进行");
+      return;
+    }
+    const vault = this.documentVault();
+    const loaded = await loadDocumentManifest(vault, documentId.trim());
+    if (!loaded) throw new Error(`找不到文档 ${documentId}`);
+    const notes = notesForVersionPublish(loaded.manifest, versionId.trim(), options?.locales);
+    const files: TFile[] = [];
+    for (const note of notes) {
+      const file = this.app.vault.getAbstractFileByPath(note.localPath);
+      if (file instanceof TFile) files.push(file);
+    }
+    if (files.length === 0) throw new Error(`版本 ${versionId} 没有可发布的笔记`);
+
+    this.syncing = true;
+    const notice = new Notice(`正在发布 ${documentId} ${versionId}…`, 0);
+    try {
+      const report = await syncFiles(this.app, this.settings, {
+        records: this.records,
+        assets: this.assets,
+        persist: () => this.persist(),
+      }, files);
+      this.lastReport = report;
+      await this.persist();
+      const outcome = applyVersionPublishResult(loaded.manifest, {
+        versionId: versionId.trim(),
+        notes,
+        report,
+        setAsDefault: options?.setAsDefault,
+        sourceLocale: loaded.manifest.sourceLocale,
+      });
+      await saveDocumentManifest(vault, outcome.manifest);
+      this.lastVersionOutcome = outcome;
+      await this.refreshDocuments();
+      notice.hide();
+      new Notice(
+        outcome.success
+          ? `版本 ${versionId} 发布成功${outcome.defaultVersionSwitched ? `，默认版本已切换为 ${outcome.defaultVersion}` : ""}`
+          : `版本 ${versionId} 发布未完全成功，默认版本仍为 ${outcome.defaultVersion ?? "未设置"}`,
+      );
+      this.refreshView();
+    } catch (error) {
+      notice.hide();
+      throw error;
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async touchTranslationsFromReport(report: SyncReport): Promise<void> {
+    const updated = report.items.filter((item) => item.action === "created" || item.action === "updated");
+    if (updated.length === 0) return;
+    await this.refreshDocuments();
+    const vault = this.documentVault();
+    for (const loaded of this.documentManifests) {
+      const sourceLocale = loaded.manifest.sourceLocale;
+      if (!sourceLocale) continue;
+      let manifest = loaded.manifest;
+      let dirty = false;
+      for (const version of loaded.manifest.versions) {
+        for (const page of version.pages) {
+          const source = page.locales[sourceLocale];
+          if (!source) continue;
+          if (!updated.some((item) => item.localPath === source.localPath)) continue;
+          manifest = markTranslationsStale(manifest, {
+            versionId: version.id,
+            pageKey: page.pageKey,
+            sourceLocale,
+          });
+          dirty = true;
+        }
+      }
+      if (dirty) await saveDocumentManifest(vault, manifest);
+    }
+    if (this.documentManifests.length > 0) await this.refreshDocuments();
   }
 
   private assertConfigured(): void {

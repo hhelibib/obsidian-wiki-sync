@@ -92,3 +92,14 @@
   overflow: auto;
   max-height: 280px;
 }
+
+.wiki-sync-document {
+  margin: 12px 0 20px;
+}
+
+.wiki-sync-version-card {
+  margin: 8px 0 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+}
