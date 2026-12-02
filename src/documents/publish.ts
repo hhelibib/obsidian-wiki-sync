@@ -21,6 +21,17 @@ export interface LocalePublishSummary {
   items: SyncItemResult[];
 }
 
+export interface VersionPublishCounts {
+  expected: number;
+  found: number;
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  missing: number;
+  unavailable: number;
+  notAttempted: number;
+}
+
 export interface VersionPublishOutcome {
   documentId: string;
   versionId: string;
@@ -32,6 +43,9 @@ export interface VersionPublishOutcome {
   locales: LocalePublishSummary[];
   manifest: DocumentManifest;
   reason?: string;
+  counts: VersionPublishCounts;
+  missingFiles?: string[];
+  unavailableFiles?: string[];
 }
 
 export interface VersionNote {
@@ -44,14 +58,55 @@ export interface VersionNote {
 const SUCCESS_ACTIONS: SyncResultAction[] = ["created", "updated", "skipped"];
 
 /**
- * A version publish is successful only when every selected page was created,
+ * A version publish is successful only when every expected page was created,
  * updated, or already unchanged. Conflicts, remote changes, adopts, errors,
- * and notes skipped for missing paths do not count as success.
+ * missing files, and notes skipped for missing paths do not count as success.
+ * When `expected` is provided, the number of results must match the expected page count exactly.
  */
-export function versionPublishSucceeded(report: Pick<SyncReport, "items" | "ignored">): boolean {
+export function versionPublishSucceeded(
+  report: Pick<SyncReport, "items" | "ignored">,
+  expected?: {
+    expectedCount?: number;
+    notes?: Array<{ localPath: string }>;
+    missingFiles?: string[];
+    unavailableFiles?: string[];
+  },
+): boolean {
+  if (expected?.missingFiles && expected.missingFiles.length > 0) return false;
+  if (expected?.unavailableFiles && expected.unavailableFiles.length > 0) return false;
   if (report.ignored > 0) return false;
+  const expectedCount = expected?.expectedCount ?? expected?.notes?.length;
+  if (expectedCount != null) {
+    if (expectedCount === 0 || report.items.length !== expectedCount) return false;
+    if (expected?.notes) {
+      const byPath = new Map(report.items.map((item) => [item.localPath, item]));
+      return expected.notes.every((note) => {
+        const item = byPath.get(note.localPath);
+        return Boolean(item && SUCCESS_ACTIONS.includes(item.action));
+      });
+    }
+    return report.items.every((item) => SUCCESS_ACTIONS.includes(item.action));
+  }
   if (report.items.length === 0) return false;
   return report.items.every((item) => SUCCESS_ACTIONS.includes(item.action));
+}
+
+export function buildVersionPublishCounts(input: {
+  notes: Array<{ localPath: string }>;
+  report: Pick<SyncReport, "items" | "ignored">;
+  missingFiles?: string[];
+  unavailableFiles?: string[];
+  attempted?: number;
+}): VersionPublishCounts {
+  const missing = input.missingFiles?.length ?? 0;
+  const unavailable = input.unavailableFiles?.length ?? 0;
+  const expected = input.notes.length;
+  const found = Math.max(0, expected - missing - unavailable);
+  const attempted = input.attempted ?? input.report.items.length;
+  const succeeded = input.report.items.filter((item) => SUCCESS_ACTIONS.includes(item.action)).length;
+  const failed = input.report.items.filter((item) => !SUCCESS_ACTIONS.includes(item.action)).length;
+  const notAttempted = Math.max(0, expected - attempted - missing - unavailable);
+  return { expected, found, attempted, succeeded, failed, missing, unavailable, notAttempted };
 }
 
 /**
@@ -68,11 +123,26 @@ export function applyVersionPublishResult(
     setAsDefault?: boolean;
     sourceLocale?: string;
     at?: number;
+    missingFiles?: string[];
+    unavailableFiles?: string[];
+    attempted?: number;
   },
 ): VersionPublishOutcome {
   const at = input.at ?? Date.now();
   const previousDefaultVersion = manifest.defaultVersion;
-  const succeeded = versionPublishSucceeded(input.report);
+  const counts = buildVersionPublishCounts({
+    notes: input.notes,
+    report: input.report,
+    missingFiles: input.missingFiles,
+    unavailableFiles: input.unavailableFiles,
+    attempted: input.attempted,
+  });
+  const succeeded = versionPublishSucceeded(input.report, {
+    expectedCount: input.notes.length,
+    notes: input.notes,
+    missingFiles: input.missingFiles,
+    unavailableFiles: input.unavailableFiles,
+  });
   let next = cloneManifest(manifest);
   const version = findVersion(next, input.versionId);
   const locales = summarizeLocales(input.notes, input.report.items, version.locales);
@@ -148,7 +218,12 @@ export function applyVersionPublishResult(
       ? input.setAsDefault
         ? "publish-succeeded-default-updated"
         : "publish-succeeded"
-      : "publish-failed-default-unchanged",
+      : input.missingFiles && input.missingFiles.length > 0
+        ? "publish-failed-missing-files"
+        : "publish-failed-default-unchanged",
+    counts,
+    ...(input.missingFiles && input.missingFiles.length > 0 ? { missingFiles: input.missingFiles } : {}),
+    ...(input.unavailableFiles && input.unavailableFiles.length > 0 ? { unavailableFiles: input.unavailableFiles } : {}),
   };
 }
 

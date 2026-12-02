@@ -127,10 +127,14 @@ export class VersionView extends ItemView {
         (batch) => batch.documentId === manifest.documentId && batch.versionId === version.id,
       );
       if (latest) {
+        const reviewedAt = latest.reviewedAt ? ` · 批准于 ${new Date(latest.reviewedAt).toLocaleString()}` : "";
         box.createEl("p", {
-          cls: "wiki-sync-muted",
-          text: `审核：${reviewLabel(latest.status)} · 提交人 ${latest.requestedBy?.name ?? "未知"}${latest.reviewedBy ? ` · 审核人 ${latest.reviewedBy.name}` : ""}`,
+          cls: latest.stale ? "wiki-sync-error" : "wiki-sync-muted",
+          text: `审核：${reviewLabel(latest.status)}${latest.stale ? " · 已过期，需重新提交" : ""} · 提交人 ${latest.requestedBy?.name ?? "未知"}${latest.reviewedBy ? ` · 审核人 ${latest.reviewedBy.name}` : ""}${reviewedAt}`,
         });
+        if (latest.stale && latest.staleReason) {
+          box.createEl("p", { cls: "wiki-sync-error", text: latest.staleReason });
+        }
       }
       const row = box.createDiv({ cls: "wiki-sync-actions" });
       this.button(row, "提交审核", () => this.plugin.submitVersionReview(manifest.documentId, version.id));
@@ -139,6 +143,7 @@ export class VersionView extends ItemView {
         this.button(row, "驳回", () => this.plugin.decideVersionReview(latest.id, "rejected"));
       }
       this.button(row, "发布此版本", () => this.promptPublish(manifest, version.id));
+      this.button(row, "移除缺失页面", () => this.plugin.removeMissingDocumentPages(manifest.documentId, version.id));
       this.button(row, "更改状态", () => this.promptStatus(manifest.documentId, version.id, version.status));
     }
   }
@@ -153,9 +158,22 @@ export class VersionView extends ItemView {
       });
       return;
     }
+    const counts = outcome.counts;
     section.createEl("p", {
       text: `${outcome.documentId} / ${outcome.versionId}：${outcome.success ? "发布成功" : "发布未完全成功"}。默认版本 ${outcome.defaultVersion ?? "未设置"}${outcome.defaultVersionSwitched ? "（已切换）" : outcome.pendingDefaultVersion ? `（未切换，仍待 ${outcome.pendingDefaultVersion}）` : ""}`,
     });
+    if (counts) {
+      section.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: `预期 ${counts.expected}，找到 ${counts.found}，尝试 ${counts.attempted}，成功 ${counts.succeeded}，失败 ${counts.failed}，缺失 ${counts.missing}，未尝试 ${counts.notAttempted}`,
+      });
+    }
+    if (outcome.missingFiles?.length) {
+      section.createEl("p", {
+        cls: "wiki-sync-error",
+        text: `缺失页面：${outcome.missingFiles.join("、")}`,
+      });
+    }
     const table = section.createEl("table", { cls: "wiki-sync-preview-table" });
     const head = table.createEl("thead").createEl("tr");
     for (const column of ["语言", "已发布", "冲突", "失败", "状态"]) {

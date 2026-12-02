@@ -33,6 +33,10 @@ export function parseReviewBatch(text: string, fallbackId = ""): ReviewBatch {
         ...(optionalString(item.locale) ? { locale: optionalString(item.locale) } : {}),
         ...(optionalString(item.owner) ? { owner: optionalString(item.owner) } : {}),
         ...(optionalString(item.languageOwner) ? { languageOwner: optionalString(item.languageOwner) } : {}),
+        ...(optionalString(item.submittedHash) ? { submittedHash: optionalString(item.submittedHash) } : {}),
+        ...(optionalString(item.approvedHash) ? { approvedHash: optionalString(item.approvedHash) } : {}),
+        ...(item.stale === true ? { stale: true } : {}),
+        ...(optionalString(item.staleReason) ? { staleReason: optionalString(item.staleReason) } : {}),
       };
       return entry;
     }),
@@ -51,6 +55,11 @@ export function parseReviewBatch(text: string, fallbackId = ""): ReviewBatch {
   if (requestedBy) batch.requestedBy = requestedBy;
   if (reviewedBy) batch.reviewedBy = reviewedBy;
   if (typeof raw.reviewedAt === "number") batch.reviewedAt = raw.reviewedAt;
+  if (typeof raw.submittedAt === "number") batch.submittedAt = raw.submittedAt;
+  else batch.submittedAt = batch.requestedAt;
+  if (optionalString(raw.manifestRevision)) batch.manifestRevision = optionalString(raw.manifestRevision);
+  if (raw.stale === true) batch.stale = true;
+  if (optionalString(raw.staleReason)) batch.staleReason = optionalString(raw.staleReason);
   if (optionalString(raw.comment)) batch.comment = optionalString(raw.comment);
   return batch;
 }
@@ -63,9 +72,13 @@ export function stringifyReviewBatch(batch: ReviewBatch): string {
     ...(batch.locales ? { locales: batch.locales } : {}),
     status: batch.status,
     requestedAt: batch.requestedAt,
+    ...(batch.submittedAt != null ? { submittedAt: batch.submittedAt } : {}),
     ...(batch.reviewedAt != null ? { reviewedAt: batch.reviewedAt } : {}),
     ...(batch.requestedBy ? { requestedBy: batch.requestedBy } : {}),
     ...(batch.reviewedBy ? { reviewedBy: batch.reviewedBy } : {}),
+    ...(batch.manifestRevision ? { manifestRevision: batch.manifestRevision } : {}),
+    ...(batch.stale ? { stale: true } : {}),
+    ...(batch.staleReason ? { staleReason: batch.staleReason } : {}),
     ...(batch.comment ? { comment: batch.comment } : {}),
     items: batch.items,
   });

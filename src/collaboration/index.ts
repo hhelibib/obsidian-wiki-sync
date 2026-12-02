@@ -31,6 +31,19 @@ export {
   decideReviewBatch,
   parseReviewStatus,
 } from "./review";
+export {
+  REVIEW_HASH_VERSION,
+  applyReviewStale,
+  canonicalReviewPayload,
+  evaluateReviewFreshness,
+  hashManifestRevision,
+  hashReviewContent,
+  lockedHashFor,
+  manifestVersionSnapshot,
+  reviewHashInputFromMarkdown,
+  type ReviewFreshness,
+  type ReviewHashInput,
+} from "./review-hash";
 export { defaultGitWorkflowHook, gitIsRequiredToPublish, runOptionalGitWorkflow } from "./git-hooks";
 export { REQUIRED_WIKI_SCOPES, assertPersonalAccessToken, permissionHintFromError, personalTokenPermissionHint } from "./permissions";
 

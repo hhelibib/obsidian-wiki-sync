@@ -33,13 +33,25 @@ export {
 } from "./translations";
 export {
   applyVersionPublishResult,
+  buildVersionPublishCounts,
   notesForVersionPublish,
   versionPublishSucceeded,
   type LocalePublishSummary,
   type VersionNote,
+  type VersionPublishCounts,
   type VersionPublishOutcome,
   type VersionPublishRequest,
 } from "./publish";
+export {
+  inspectVersionNotes,
+  normalizeLocalPath,
+  removeMissingVersionPages,
+  validateVersionManifest,
+  validateVersionPages,
+  type ManifestIssue,
+  type ManifestIssueKind,
+  type VersionNoteIntegrity,
+} from "./integrity";
 export {
   applyVersionCopy,
   listMarkdownUnder,

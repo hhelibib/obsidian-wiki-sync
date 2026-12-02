@@ -44,8 +44,8 @@ describe("owners, review, and git reservations", () => {
       versionId: "2.3",
       locales: ["zh-CN", "en"],
       items: [
-        { localPath: "docs/kotlin/2.3/zh-CN/intro.md", pageKey: "kotlin/2.3/intro", locale: "zh-CN", owner: "alice", languageOwner: "alice" },
-        { localPath: "docs/kotlin/2.3/en/intro.md", pageKey: "kotlin/2.3/intro", locale: "en", owner: "alice", languageOwner: "carol" },
+        { localPath: "docs/kotlin/2.3/zh-CN/intro.md", pageKey: "kotlin/2.3/intro", locale: "zh-CN", owner: "alice", languageOwner: "alice", submittedHash: "hash-zh" },
+        { localPath: "docs/kotlin/2.3/en/intro.md", pageKey: "kotlin/2.3/intro", locale: "en", owner: "alice", languageOwner: "carol", submittedHash: "hash-en" },
       ],
       requestedBy: { name: "Ada" },
       at: 10,
@@ -56,7 +56,11 @@ describe("owners, review, and git reservations", () => {
     const approved = decideReviewBatch(requested, "approved", { name: "Bea" }, "lgtm", 11);
     expect(approved.status).toBe("approved");
     expect(approved.reviewedBy).toEqual({ name: "Bea" });
+    expect(approved.reviewedAt).toBe(11);
+    expect(approved.comment).toBe("lgtm");
+    expect(approved.submittedAt).toBe(10);
     expect(approved.items.every((item) => item.reviewStatus === "approved")).toBe(true);
+    expect(approved.items.map((item) => item.approvedHash)).toEqual(["hash-zh", "hash-en"]);
     expect(canPublishWithReview({ requireReview: true, batch: approved, gitHook: reservedGitWorkflow })).toEqual({
       allowed: true,
       reason: "batch-approved",
@@ -83,5 +87,20 @@ describe("owners, review, and git reservations", () => {
   it("documents personal-token scopes and rejects a system API key", () => {
     expect(REQUIRED_WIKI_SCOPES).toEqual(["pages:write", "assets:write"]);
     expect(() => assertPersonalAccessToken("")).toThrow(/个人访问令牌/);
+  });
+  it("rejects an approved batch that has no locked content hashes", () => {
+    const approved = decideReviewBatch(
+      createReviewBatch({
+        id: "legacy",
+        items: [{ localPath: "a.md" }],
+        at: 1,
+      }),
+      "approved",
+      { name: "Bea" },
+    );
+    expect(canPublishWithReview({ requireReview: true, batch: approved })).toEqual({
+      allowed: false,
+      reason: "batch-missing-hash",
+    });
   });
 });

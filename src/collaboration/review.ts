@@ -38,7 +38,12 @@ export function canPublishWithReview(input: {
     return { allowed: true, reason: "review-not-required" };
   }
   if (input.batch) {
-    if (input.batch.status === "approved") return { allowed: true, reason: "batch-approved" };
+    if (input.batch.stale) return { allowed: false, reason: "batch-stale" };
+    if (input.batch.status === "approved") {
+      const missingHash = input.batch.items.some((item) => !item.approvedHash && !item.submittedHash);
+      if (missingHash) return { allowed: false, reason: "batch-missing-hash" };
+      return { allowed: true, reason: "batch-approved" };
+    }
     if (input.batch.status === "published") return { allowed: true, reason: "batch-already-published" };
     return { allowed: false, reason: `batch-${input.batch.status}` };
   }
@@ -54,9 +59,11 @@ export function createReviewBatch(input: {
   items: Array<Omit<ReviewItem, "reviewStatus"> & { reviewStatus?: ReviewStatus }>;
   requestedBy?: SyncOperator;
   at?: number;
+  manifestRevision?: string;
 }): ReviewBatch {
   if (!input.id.trim()) throw new Error("审核批次 id 不能为空");
   if (input.items.length === 0) throw new Error("审核批次没有页面");
+  const requestedAt = input.at ?? Date.now();
   const batch: ReviewBatch = {
     id: input.id.trim(),
     items: input.items.map((item) => ({
@@ -64,12 +71,14 @@ export function createReviewBatch(input: {
       reviewStatus: item.reviewStatus ?? "pending-review",
     })),
     status: "pending-review",
-    requestedAt: input.at ?? Date.now(),
+    requestedAt,
+    submittedAt: requestedAt,
   };
   if (input.documentId) batch.documentId = input.documentId;
   if (input.versionId) batch.versionId = input.versionId;
   if (input.locales && input.locales.length > 0) batch.locales = input.locales;
   if (input.requestedBy) batch.requestedBy = input.requestedBy;
+  if (input.manifestRevision) batch.manifestRevision = input.manifestRevision;
   return batch;
 }
 
@@ -88,11 +97,18 @@ export function decideReviewBatch(
     status: decision,
     reviewedBy: reviewer,
     reviewedAt: at ?? Date.now(),
+    stale: false,
     ...(comment ? { comment } : {}),
-    items: batch.items.map((item) => ({
-      ...item,
-      reviewStatus: decision,
-    })),
+    items: batch.items.map((item) => {
+      const next: ReviewItem = {
+        ...item,
+        reviewStatus: decision,
+        stale: false,
+      };
+      delete next.staleReason;
+      if (decision === "approved" && item.submittedHash) next.approvedHash = item.submittedHash;
+      return next;
+    }),
   };
 }
 
@@ -100,6 +116,9 @@ export function decideReviewBatch(
 export function completeReviewedPublish(batch: ReviewBatch, succeeded: boolean, at?: number): ReviewBatch {
   if (batch.status !== "approved" && batch.status !== "published") {
     throw new Error(`批次 ${batch.id} 尚未批准，不能标记为已发布`);
+  }
+  if (batch.stale) {
+    throw new Error(`批次 ${batch.id} 的内容已过期，不能标记为已发布，请重新提交审核`);
   }
   if (!succeeded) return { ...batch, status: "approved" };
   return {

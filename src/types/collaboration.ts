@@ -29,6 +29,12 @@ export interface ReviewItem {
   reviewStatus: ReviewStatus;
   owner?: string;
   languageOwner?: string;
+  /** Canonical content hash recorded when the batch was submitted. */
+  submittedHash?: string;
+  /** Hash that a reviewer approved. Publishing is blocked if the file no longer matches. */
+  approvedHash?: string;
+  stale?: boolean;
+  staleReason?: string;
 }
 
 export type ReviewBatchStatus = "pending-review" | "approved" | "rejected" | "published";
@@ -43,8 +49,14 @@ export interface ReviewBatch {
   requestedBy?: SyncOperator;
   reviewedBy?: SyncOperator;
   requestedAt: number;
+  /** Same instant as requestedAt for a new batch; kept explicit for the review lock. */
+  submittedAt?: number;
   reviewedAt?: number;
   comment?: string;
+  /** Hash of the version page list (paths, locales, page keys) at submit time. */
+  manifestRevision?: string;
+  stale?: boolean;
+  staleReason?: string;
 }
 
 /**

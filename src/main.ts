@@ -2,9 +2,10 @@ import { Notice, Plugin, TFile } from "obsidian";
 import { WikiHttpError, WikiJsClient, explainWikiError, isSystemApiKey } from "./api/wiki-client";
 import type { ConversionPreviewResult } from "./content/convert-preview";
 import { parseMarkdownFrontmatter } from "./content/frontmatter";
+import { sha256Bytes } from "./content/paths";
 import { transformMarkdown } from "./content/markdown";
 import { stripMarkdownFrontmatter } from "./content/sections";
-import { type LinkContext, resolveMarkdownLink, resolveWikiLink } from "./sync/links";
+import { MAX_ASSET_BYTES, type LinkContext, resolveMarkdownLink, resolveWikiLink } from "./sync/links";
 import { applyMappingDefaults, loadVaultMappingConfig } from "./mapping/vault";
 import { buildMappingPreview, type PreviewNoteInput, type VaultMappingPreview } from "./mapping/preview";
 import { WikiSyncSettingTab } from "./settings";
@@ -20,27 +21,36 @@ import {
   documentVaultFrom,
   findVersion,
   loadDocumentManifest,
+  inspectVersionNotes,
   loadDocumentManifests,
   markTranslationsStale,
   notesForVersionPublish,
   planVersionCopy,
+  removeMissingVersionPages,
   saveDocumentManifest,
   transitionVersionStatus,
+  validateVersionManifest,
   type LoadedDocumentManifest,
+  type VersionNote,
   type VersionPublishOutcome,
 } from "./documents";
 import {
   appendSyncHistory,
+  applyReviewStale,
   attachOperatorToReport,
   canPublishWithReview,
   completeReviewedPublish,
   createReviewBatch,
   decideReviewBatch,
+  evaluateReviewFreshness,
+  hashManifestRevision,
+  hashReviewContent,
   historyEntriesFromReport,
   latestBatchFor,
   loadReviewBatches,
   ownershipFromFrontmatter,
   resolveOwnership,
+  reviewHashInputFromMarkdown,
   saveReviewBatch,
   type ReviewBatch,
   type SyncOperator,
@@ -525,18 +535,67 @@ export default class WikiSyncPlugin extends Plugin {
     const loaded = await loadDocumentManifest(vault, documentId.trim());
     if (!loaded) throw new Error(`找不到文档 ${documentId}`);
     const notes = notesForVersionPublish(loaded.manifest, versionId.trim(), options?.locales);
+    if (notes.length === 0) throw new Error(`版本 ${versionId} 没有可发布的笔记`);
+    const manifestIssues = validateVersionManifest(loaded.manifest, versionId.trim());
+    if (manifestIssues.length > 0) {
+      throw new Error(`版本清单无效，已阻止发布：${manifestIssues.map((issue) => issue.message).join("；")}`);
+    }
+    const existing: string[] = [];
+    const unavailable: string[] = [];
     const files: TFile[] = [];
     for (const note of notes) {
       const file = this.app.vault.getAbstractFileByPath(note.localPath);
-      if (file instanceof TFile) files.push(file);
+      if (file instanceof TFile && file.extension === "md") {
+        existing.push(note.localPath);
+        files.push(file);
+      } else if (file) {
+        unavailable.push(note.localPath);
+      }
     }
-    if (files.length === 0) throw new Error(`版本 ${versionId} 没有可发布的笔记`);
+    const integrity = inspectVersionNotes(notes, existing, { unavailablePaths: unavailable });
+    if (integrity.missing > 0 || integrity.unavailable > 0) {
+      const outcome = applyVersionPublishResult(loaded.manifest, {
+        versionId: versionId.trim(),
+        notes,
+        report: { items: [], ignored: 0 },
+        setAsDefault: options?.setAsDefault,
+        sourceLocale: loaded.manifest.sourceLocale,
+        missingFiles: integrity.missingFiles,
+        unavailableFiles: integrity.unavailableFiles,
+        attempted: 0,
+      });
+      await saveDocumentManifest(vault, outcome.manifest);
+      this.lastVersionOutcome = outcome;
+      await this.refreshDocuments();
+      this.refreshView();
+      const missingText = integrity.missingFiles.join("、");
+      throw new Error(
+        `版本清单中有 ${integrity.missing} 个页面在库中缺失${missingText ? `：${missingText}` : ""}。已阻止发布，默认版本未切换。`,
+      );
+    }
+
+    let batch = latestBatchFor(this.reviewBatches, documentId.trim(), versionId.trim());
+    if (this.settings.requireReviewBeforeVersionPublish && batch) {
+      const currentHashes = await this.currentReviewHashes(notes);
+      const revision = await hashManifestRevision(loaded.manifest, versionId.trim(), options?.locales);
+      const freshness = evaluateReviewFreshness({ batch, currentHashes, manifestRevision: revision });
+      if (!freshness.fresh) {
+        batch = applyReviewStale(batch, freshness);
+        await saveReviewBatch(vault, batch);
+        await this.refreshReviews();
+        const changed = freshness.staleItems.join("、");
+        throw new Error(`${freshness.staleReason ?? "审核内容已过期，需重新提交审核"}${changed ? `：${changed}` : ""}`);
+      }
+    }
     const reviewGate = canPublishWithReview({
       requireReview: this.settings.requireReviewBeforeVersionPublish,
-      batch: latestBatchFor(this.reviewBatches, documentId.trim(), versionId.trim()),
+      batch,
     });
     if (!reviewGate.allowed) {
-      throw new Error("该版本尚未审核通过，不能发布。可先在版本管理里提交并批准审核。普通笔记同步不要求审核，也不要求走 Git。");
+      const staleHint = reviewGate.reason === "batch-stale" || reviewGate.reason === "batch-missing-hash"
+        ? "审核通过后内容已变化或缺少哈希锁定，请重新提交审核后再发布。"
+        : "该版本尚未审核通过，不能发布。可先在版本管理里提交并批准审核。普通笔记同步不要求审核，也不要求走 Git。";
+      throw new Error(staleHint);
     }
 
     this.syncing = true;
@@ -617,6 +676,17 @@ export default class WikiSyncPlugin extends Plugin {
     if (!loaded) throw new Error(`找不到文档 ${documentId}`);
     const notes = notesForVersionPublish(loaded.manifest, versionId.trim());
     if (notes.length === 0) throw new Error(`版本 ${versionId} 没有可审核的笔记`);
+    const existing = notes
+      .map((note) => note.localPath)
+      .filter((path) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return file instanceof TFile && file.extension === "md";
+      });
+    const integrity = inspectVersionNotes(notes, existing);
+    if (integrity.missing > 0) {
+      throw new Error(`提交审核前有 ${integrity.missing} 个清单页面在库中缺失：${integrity.missingFiles.join("、")}`);
+    }
+    const hashes = await this.currentReviewHashes(notes);
     const items = [];
     for (const note of notes) {
       const file = this.app.vault.getAbstractFileByPath(note.localPath);
@@ -634,6 +704,7 @@ export default class WikiSyncPlugin extends Plugin {
         locale: note.locale,
         owner: ownership.pageOwner,
         languageOwner: ownership.languageOwner,
+        submittedHash: hashes[note.localPath],
       });
     }
     const batch = createReviewBatch({
@@ -643,6 +714,7 @@ export default class WikiSyncPlugin extends Plugin {
       locales: [...new Set(notes.map((note) => note.locale))],
       items,
       requestedBy: await this.resolveOperator(),
+      manifestRevision: await hashManifestRevision(loaded.manifest, versionId.trim()),
     });
     await saveReviewBatch(this.documentVault(), batch);
     await this.refreshReviews();
@@ -691,7 +763,56 @@ export default class WikiSyncPlugin extends Plugin {
     if (this.documentManifests.length > 0) await this.refreshDocuments();
   }
 
-  private assertConfigured(): void {
+  async removeMissingDocumentPages(documentId: string, versionId: string): Promise<number> {
+    const vault = this.documentVault();
+    const loaded = await loadDocumentManifest(vault, documentId.trim());
+    if (!loaded) throw new Error(`找不到文档 ${documentId}`);
+    const existing = this.app.vault.getMarkdownFiles().map((file) => file.path);
+    const result = removeMissingVersionPages(loaded.manifest, versionId.trim(), existing);
+    if (result.removed.length === 0) {
+      new Notice(`版本 ${versionId} 没有需要从清单移除的缺失页面`);
+      return 0;
+    }
+    await saveDocumentManifest(vault, result.manifest);
+    await this.refreshDocuments();
+    new Notice(`已从版本 ${versionId} 清单移除 ${result.removed.length} 个缺失页面，未写入 Wiki.js`);
+    return result.removed.length;
+  }
+
+  private async currentReviewHashes(notes: VersionNote[]): Promise<Record<string, string>> {
+    const hashes: Record<string, string> = {};
+    for (const note of notes) {
+      hashes[note.localPath] = await this.hashNoteForReview(note);
+    }
+    return hashes;
+  }
+
+  private async hashNoteForReview(note: VersionNote): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(note.localPath);
+    if (!(file instanceof TFile)) throw new Error(`找不到笔记 ${note.localPath}`);
+    const markdown = await this.app.vault.read(file);
+    const assetHashes = await this.hashReferencedAssetsForReview(file);
+    return hashReviewContent(reviewHashInputFromMarkdown(note.localPath, markdown, {
+      locale: note.locale,
+      remotePath: note.remotePath,
+      assetHashes,
+    }));
+  }
+
+  private async hashReferencedAssetsForReview(source: TFile): Promise<Record<string, string>> {
+    const hashes: Record<string, string> = {};
+    const cache = this.app.metadataCache.getFileCache(source);
+    const links = [...(cache?.embeds ?? []), ...(cache?.links ?? [])];
+    for (const link of links) {
+      const dest = this.app.metadataCache.getFirstLinkpathDest(link.link.split("#")[0], source.path);
+      if (!dest || dest.extension === "md" || dest.stat.size > MAX_ASSET_BYTES) continue;
+      if (hashes[dest.path]) continue;
+      hashes[dest.path] = await sha256Bytes(await this.app.vault.readBinary(dest));
+    }
+    return hashes;
+  }
+
+    private assertConfigured(): void {
     if (!this.settings.baseUrl.trim()) throw new Error("请先填写 Wiki.js 地址");
     if (!this.settings.apiToken.trim()) throw new Error("请先填写个人访问令牌");
     if (isSystemApiKey(this.settings.apiToken)) {
