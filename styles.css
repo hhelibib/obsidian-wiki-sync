@@ -69,3 +69,26 @@
 .wiki-sync-preview-conflict td {
   color: var(--text-error);
 }
+
+.wiki-sync-conversion-item {
+  margin: 8px 0 16px;
+}
+
+.wiki-sync-conversion-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.wiki-sync-preview-markdown {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  background: var(--background-secondary);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  overflow: auto;
+  max-height: 280px;
+}

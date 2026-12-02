@@ -1,6 +1,10 @@
 import { Notice, Plugin, TFile } from "obsidian";
 import { WikiHttpError, WikiJsClient, explainWikiError, isSystemApiKey } from "./api/wiki-client";
+import type { ConversionPreviewResult } from "./content/convert-preview";
 import { parseMarkdownFrontmatter } from "./content/frontmatter";
+import { transformMarkdown } from "./content/markdown";
+import { stripMarkdownFrontmatter } from "./content/sections";
+import { type LinkContext, resolveMarkdownLink, resolveWikiLink } from "./sync/links";
 import { applyMappingDefaults, loadVaultMappingConfig } from "./mapping/vault";
 import { buildMappingPreview, type PreviewNoteInput, type VaultMappingPreview } from "./mapping/preview";
 import { WikiSyncSettingTab } from "./settings";
@@ -17,6 +21,7 @@ export default class WikiSyncPlugin extends Plugin {
   syncHistory: StoredData["syncHistory"];
   lastReport: SyncReport | null = null;
   lastMappingPreview: VaultMappingPreview | null = null;
+  lastConversionPreview: ConversionPreviewResult | null = null;
   private syncing = false;
   private tokenWrite: Promise<void> = Promise.resolve();
   /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
@@ -46,6 +51,13 @@ export default class WikiSyncPlugin extends Plugin {
       name: "预览 Wiki 目录映射",
       callback: () => {
         void this.previewMappings();
+      },
+    });
+    this.addCommand({
+      id: "preview-conversion",
+      name: "预览 Markdown 转换",
+      callback: () => {
+        void this.previewConversion();
       },
     });
     this.addCommand({
@@ -177,6 +189,54 @@ export default class WikiSyncPlugin extends Plugin {
       return;
     }
     await this.runSync([file]);
+  }
+
+  /** Compute a local Markdown conversion preview without uploading or contacting Wiki.js. */
+  async previewConversion(): Promise<void> {
+    const notice = new Notice("正在预览 Markdown 转换…", 0);
+    try {
+      this.lastConversionPreview = await this.buildConversionPreview();
+      notice.hide();
+      const items = this.lastConversionPreview.items;
+      const blocked = items.filter((item) => item.errors.length).length;
+      const warn = items.reduce((sum, item) => sum + item.warnings.length, 0);
+      new Notice(
+        blocked
+          ? `已预览 ${items.length} 篇笔记，其中 ${blocked} 篇存在会阻止发布的附件问题。`
+          : warn
+            ? `已预览 ${items.length} 篇笔记，共 ${warn} 条提示。`
+            : `已预览 ${items.length} 篇笔记的转换结果。`,
+      );
+      await this.activateView();
+      this.refreshView();
+    } catch (error) {
+      notice.hide();
+      new Notice(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async buildConversionPreview(): Promise<ConversionPreviewResult> {
+    const files = this.app.vault.getMarkdownFiles();
+    const ctx: LinkContext = {
+      app: this.app,
+      settings: this.settings,
+      store: { assets: this.assets, persist: () => this.persist() },
+      siteId: this.settings.siteId,
+      locale: this.settings.locale || "zh",
+      allowUpload: false,
+    };
+    const items = [];
+    for (const file of files) {
+      const source = await this.app.vault.read(file);
+      const body = stripMarkdownFrontmatter(source).replace(/^\r?\n/, "");
+      const transformed = await transformMarkdown(
+        body,
+        (target, heading, embed) => resolveWikiLink(ctx, file, target, heading, embed),
+        (href, embed) => resolveMarkdownLink(ctx, file, href, embed),
+      );
+      items.push({ localPath: file.path, ...transformed });
+    }
+    return { items, scope: "vault" };
   }
 
   /** Compute a local mapping preview without contacting Wiki.js. */

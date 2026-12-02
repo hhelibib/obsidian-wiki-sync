@@ -2,20 +2,16 @@ import { parseYaml, type App, type FrontMatterCache, type TFile } from "obsidian
 import { marked } from "marked";
 import { WikiHttpError, WikiJsClient, type PageWrite, type WikiPage, type WikiSite } from "../api/wiki-client";
 import { publicPagePath, resolveWikiLocale } from "../content/locale";
-import { isLocalHref, stripHeading, transformMarkdown, type LinkResolution } from "../content/markdown";
+import { publishBlockedReason, transformMarkdown } from "../content/markdown";
 import {
-  asString,
-  mimeType,
   normalizeWikiPath,
-  pageHref,
-  publicHref,
   readPublishState,
   readTags,
-  sanitizeFolderPath,
   sha256Bytes,
   sha256Text,
   truncate,
 } from "../content/paths";
+import { MAX_ASSET_BYTES, type LinkContext, resolveMarkdownLink, resolveWikiLink } from "./links";
 import { captureRemoteBaseline, errorPageRecord, pendingPageRecord, syncedPageRecord } from "../storage/records";
 import { buildDocumentIdentity, legacyDocumentIdentity, migrateLegacyFrontmatter, type WikiNoteMeta } from "../types";
 import type { AssetRecord, DocumentIdentity, PageRecord, SyncItemResult, SyncReport, WikiSyncSettings } from "../types";
@@ -26,7 +22,6 @@ import { hashRemoteSnapshot, remoteSnapshotFromPage, remoteSnapshotFromWrite } f
 import { conflictPaths } from "./targets";
 
 const FORMAT_VERSION = 2;
-const MAX_ASSET_BYTES = 10 * 1024 * 1024;
 
 marked.use({ gfm: true, breaks: false });
 
@@ -229,12 +224,23 @@ async function syncOne(
       throw new Error(planMessage(plan, warnings) || "同步决策失败");
     }
 
+    const linkCtx: LinkContext = {
+      app,
+      client,
+      settings,
+      store,
+      siteId,
+      locale,
+      allowUpload: true,
+    };
     const transformed = await transformMarkdown(
       body,
-      (target, heading, embed) => resolveWikiLink(app, client, settings, store, siteId, file, locale, target, heading, embed),
-      (href, embed) => resolveMarkdownLink(app, client, settings, store, siteId, file, locale, href, embed),
+      (target, heading, embed) => resolveWikiLink(linkCtx, file, target, heading, embed),
+      (href, embed) => resolveMarkdownLink(linkCtx, file, href, embed),
     );
     warnings.push(...transformed.warnings);
+    const blocked = publishBlockedReason(transformed);
+    if (blocked) throw new Error(blocked);
 
     const html = await marked.parse(transformed.markdown);
     const page: PageWrite = {
@@ -356,109 +362,6 @@ async function executeWrite(
   }
 }
 
-async function resolveWikiLink(
-  app: App,
-  client: WikiJsClient,
-  settings: WikiSyncSettings,
-  store: SyncStore,
-  siteId: string,
-  source: TFile,
-  locale: string,
-  target: string,
-  heading: string | undefined,
-  embed: boolean,
-): Promise<LinkResolution> {
-  const dest = app.metadataCache.getFirstLinkpathDest(target, source.path);
-  if (!dest) {
-    return { warning: `${source.path}：找不到 [[${target}]]` };
-  }
-  if (dest.extension === "md") {
-    const link = await pageLink(app, locale, dest, heading);
-    if (embed && link.href) {
-      link.warning = link.warning
-        ? `${link.warning}；未展开嵌入 ![[${target}]]`
-        : `${source.path}：未展开嵌入 ![[${target}]]，已改成页面链接`;
-    }
-    return link;
-  }
-  return uploadLinkedFile(app, client, settings, store, siteId, source, locale, dest, embed);
-}
-
-async function resolveMarkdownLink(
-  app: App,
-  client: WikiJsClient,
-  settings: WikiSyncSettings,
-  store: SyncStore,
-  siteId: string,
-  source: TFile,
-  locale: string,
-  href: string,
-  embed: boolean,
-): Promise<LinkResolution | undefined> {
-  if (!isLocalHref(href)) return undefined;
-  const decoded = stripHeading(safeDecode(href));
-  const dest = app.metadataCache.getFirstLinkpathDest(decoded.path, source.path);
-  if (!dest) {
-    return { warning: `${source.path}：找不到本地链接 ${href}` };
-  }
-  if (dest.extension === "md") return pageLink(app, locale, dest, decoded.heading);
-  return uploadLinkedFile(app, client, settings, store, siteId, source, locale, dest, embed);
-}
-
-async function pageLink(app: App, locale: string, dest: TFile, heading?: string): Promise<LinkResolution> {
-  const frontmatter = app.metadataCache.getFileCache(dest)?.frontmatter;
-  const wikiPath = normalizeWikiPath(asString(frontmatter?.wikiPath) ?? "");
-  if (!wikiPath) {
-    return { warning: `${dest.path} 没有 wikiPath，内部链接保持原样` };
-  }
-  const targetLocale = asString(frontmatter?.wikiLocale) || locale;
-  return { href: pageHref(targetLocale, wikiPath, heading), label: asString(frontmatter?.wikiTitle) || dest.basename };
-}
-
-async function uploadLinkedFile(
-  app: App,
-  client: WikiJsClient,
-  settings: WikiSyncSettings,
-  store: SyncStore,
-  siteId: string,
-  source: TFile,
-  locale: string,
-  dest: TFile,
-  embed: boolean,
-): Promise<LinkResolution> {
-  if (dest.stat.size > MAX_ASSET_BYTES) {
-    return { warning: `${source.path}：${dest.name} 超过 10 MB，未上传` };
-  }
-
-  const bytes = await app.vault.readBinary(dest);
-  const hash = await sha256Bytes(bytes);
-  const cached = store.assets[dest.path];
-  if (cached?.siteId === siteId && cached.hash === hash) {
-    return { href: publicHref(locale, cached.folderPath, cached.fileName), label: dest.basename };
-  }
-
-  const folderPath = sanitizeFolderPath(
-    [settings.assetFolder.trim() || "attachments", dest.parent?.path === "/" ? "" : dest.parent?.path ?? ""]
-      .filter((segment) => Boolean(segment))
-      .join("/"),
-  );
-  const asset = await client.uploadAsset(siteId, dest.name, bytes, mimeType(dest.name), folderPath, locale);
-  store.assets[dest.path] = {
-    localPath: dest.path,
-    siteId,
-    assetId: asset.id,
-    folderPath: asset.folderPath ?? folderPath,
-    fileName: asset.fileName,
-    hash,
-    lastUploadTime: Date.now(),
-  };
-  await store.persist();
-  return {
-    href: publicHref(locale, asset.folderPath ?? folderPath, asset.fileName),
-    label: embed ? "" : dest.basename,
-  };
-}
-
 async function hashReferencedAssets(app: App, source: TFile): Promise<Record<string, string>> {
   const hashes: Record<string, string> = {};
   const cache = app.metadataCache.getFileCache(source);
@@ -491,14 +394,6 @@ async function readFrontmatter(app: App, file: TFile): Promise<FrontMatterCache 
     return undefined;
   }
   return undefined;
-}
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 function errorMessage(error: unknown): string {

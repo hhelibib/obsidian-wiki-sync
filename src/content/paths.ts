@@ -21,14 +21,25 @@ export function sanitizeFolderPath(input: string): string {
     .replace(/\/{2,}/g, "/");
 }
 
+export function headingSlug(heading: string): string {
+  const trimmed = heading.trim();
+  if (!trimmed) return "";
+  const slug = trimmed
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^\p{L}\p{N}\p{M}-]+/gu, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return encodeURIComponent(slug || trimmed);
+}
+
 export function publicHref(locale: string, folderPath: string, fileName: string, heading?: string): string {
   const segments = [locale, ...folderPath.split("/"), fileName]
     .filter((segment) => segment.length > 0)
     .map((segment) => encodeURIComponent(segment));
   let href = `/${segments.join("/")}`;
   if (heading?.trim()) {
-    const slug = heading.trim().toLowerCase().replace(/\s+/g, "-");
-    href += `#${encodeURIComponent(slug)}`;
+    href += `#${headingSlug(heading)}`;
   }
   return href;
 }
@@ -37,8 +48,7 @@ export function pageHref(locale: string, wikiPath: string, heading?: string): st
   const segments = [locale, ...wikiPath.split("/")].filter((segment) => segment.length > 0).map((segment) => encodeURIComponent(segment));
   let href = `/${segments.join("/")}`;
   if (heading?.trim()) {
-    const slug = heading.trim().toLowerCase().replace(/\s+/g, "-");
-    href += `#${encodeURIComponent(slug)}`;
+    href += `#${headingSlug(heading)}`;
   }
   return href;
 }

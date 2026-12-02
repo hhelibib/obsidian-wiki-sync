@@ -2,6 +2,7 @@ import { ButtonComponent, ItemView, WorkspaceLeaf } from "obsidian";
 import { mappingSourceLabel, type VaultMappingPreview } from "../mapping/preview";
 import { renderWikiSettings } from "../settings";
 import type WikiSyncPlugin from "../main";
+import type { ConversionPreviewResult } from "../content/convert-preview";
 import type { SyncReport } from "../types";
 
 export const SYNC_VIEW_TYPE = "wiki-sync-view";
@@ -39,10 +40,12 @@ export class SyncView extends ItemView {
 
     const actions = root.createDiv({ cls: "wiki-sync-actions" });
     this.button(actions, "映射预览", () => this.plugin.previewMappings());
+    this.button(actions, "Markdown 转换预览", () => this.plugin.previewConversion());
     this.button(actions, "同步全部", () => this.plugin.syncAll());
     this.button(actions, "同步当前笔记", () => this.plugin.syncActive());
 
     this.renderPreview(root, this.plugin.lastMappingPreview);
+    this.renderConversion(root, this.plugin.lastConversionPreview);
     this.renderReport(root, this.plugin.lastReport);
   }
 
@@ -109,6 +112,47 @@ export class SyncView extends ItemView {
       tr.createEl("td", {
         text: row.status === "conflict" ? `${source} · 冲突` : source,
       });
+    }
+  }
+
+  private renderConversion(root: HTMLElement, preview: ConversionPreviewResult | null): void {
+    const section = root.createDiv({ cls: "wiki-sync-preview wiki-sync-conversion-preview" });
+    section.createEl("h4", { text: "Markdown 转换预览" });
+    if (!preview) {
+      section.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: "点击「Markdown 转换预览」可在本地查看链接、嵌入和附件转换结果，不会上传或访问 Wiki.js。",
+      });
+      return;
+    }
+
+    const blocked = preview.items.filter((item) => item.errors.length).length;
+    const warned = preview.items.filter((item) => item.warnings.length).length;
+    section.createEl("p", {
+      cls: "wiki-sync-muted",
+      text: `已预览 ${preview.items.length} 篇笔记。${blocked ? `其中 ${blocked} 篇存在会阻止发布的附件问题。` : ""}${warned ? ` ${warned} 篇有提示。` : ""}`.trim(),
+    });
+
+    if (!preview.items.length) {
+      section.createEl("p", { cls: "wiki-sync-muted", text: "库里没有 Markdown 笔记。" });
+      return;
+    }
+
+    for (const item of preview.items) {
+      const row = section.createDiv({ cls: "wiki-sync-conversion-item" });
+      const heading = row.createDiv({ cls: "wiki-sync-conversion-heading" });
+      heading.createEl("strong", { text: item.localPath });
+      heading.createSpan({
+        cls: item.errors.length ? "wiki-sync-error" : item.warnings.length ? "wiki-sync-muted" : "wiki-sync-muted",
+        text: item.errors.length ? "会阻止发布" : item.warnings.length ? "有提示" : "可转换",
+      });
+      for (const error of item.errors) {
+        row.createEl("p", { cls: "wiki-sync-error", text: error });
+      }
+      for (const warning of item.warnings) {
+        row.createEl("p", { cls: "wiki-sync-muted", text: warning });
+      }
+      row.createEl("pre", { cls: "wiki-sync-preview-markdown", text: item.markdown });
     }
   }
 

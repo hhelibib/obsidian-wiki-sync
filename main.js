@@ -6564,6 +6564,323 @@ function parseMarkdownFrontmatter(markdown) {
   return void 0;
 }
 
+// src/content/markdown.ts
+var FENCE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
+async function transformMarkdown(source, resolveWiki, resolveLocal) {
+  const warnings = [];
+  const errors = [];
+  const output = [];
+  let cursor = 0;
+  for (const match of source.matchAll(FENCE)) {
+    const index = match.index ?? 0;
+    if (index > cursor) {
+      output.push(await transformProse(source.slice(cursor, index), resolveWiki, resolveLocal, warnings, errors));
+    }
+    output.push(match[0]);
+    cursor = index + match[0].length;
+  }
+  if (cursor < source.length) {
+    output.push(await transformProse(source.slice(cursor), resolveWiki, resolveLocal, warnings, errors));
+  }
+  return { markdown: output.join(""), warnings, errors };
+}
+function publishBlockedReason(transform) {
+  if (transform.errors.length === 0) return null;
+  return `\u9644\u4EF6\u6216\u5D4C\u5165\u5904\u7406\u5931\u8D25\uFF0C\u5DF2\u53D6\u6D88\u53D1\u5E03\uFF1A${transform.errors.join("\uFF1B")}`;
+}
+async function transformProse(source, resolveWiki, resolveLocal, warnings, errors) {
+  const pieces = tokenizeProse(source);
+  let output = "";
+  for (const piece of pieces) {
+    if (piece.kind === "text" || piece.kind === "code") {
+      output += piece.text;
+      continue;
+    }
+    if (piece.kind === "wiki") {
+      const resolved2 = await resolveWiki(piece.target, piece.heading, piece.embed);
+      output += renderResolved(piece.embed, piece.label || piece.target, resolved2, piece.raw, warnings, errors);
+      continue;
+    }
+    const resolved = await resolveLocal(piece.href, piece.embed);
+    if (!resolved) {
+      output += piece.raw;
+      continue;
+    }
+    output += renderResolved(
+      piece.embed,
+      piece.label || resolved.label || piece.href,
+      { ...resolved, title: resolved.title ?? piece.title },
+      piece.raw,
+      warnings,
+      errors
+    );
+  }
+  return output;
+}
+function renderResolved(embed, label2, resolved, fallback, warnings, errors) {
+  if (resolved.warning) warnings.push(resolved.warning);
+  if (resolved.failed) {
+    errors.push(resolved.warning || `\u65E0\u6CD5\u5904\u7406\u94FE\u63A5 ${fallback}`);
+    return fallback;
+  }
+  if (resolved.transclusion != null) return resolved.transclusion;
+  if (!resolved.href) return fallback;
+  const href = resolved.href;
+  const text = escapeLinkLabel(label2 || resolved.label || href);
+  const titled = resolved.title ? `${href} ${resolved.title}` : href;
+  const media = resolved.media ?? (resolved.asPageLink ? "page" : embed ? "image" : "file");
+  if (media === "pdf" && embed) {
+    return `<iframe src="${escapeAttribute(href)}" title="${escapeAttribute(resolved.label || label2)}" width="100%" height="640"></iframe>`;
+  }
+  if (media === "page" || resolved.asPageLink || media === "pdf" && !embed || media === "file" && !embed) {
+    return `[${text}](${titled})`;
+  }
+  return embed || media === "image" ? `![${text}](${titled})` : `[${text}](${titled})`;
+}
+function escapeLinkLabel(label2) {
+  return label2.replace(/\\/g, "\\\\").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+}
+function escapeAttribute(value) {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+function tokenizeProse(source) {
+  const pieces = [];
+  let text = "";
+  let index = 0;
+  const flush = () => {
+    if (text) {
+      pieces.push({ kind: "text", text });
+      text = "";
+    }
+  };
+  while (index < source.length) {
+    const code = readInlineCode(source, index);
+    if (code) {
+      flush();
+      pieces.push({ kind: "code", text: code.text });
+      index = code.next;
+      continue;
+    }
+    const wiki = readWikiLink(source, index);
+    if (wiki) {
+      flush();
+      pieces.push(wiki.piece);
+      index = wiki.next;
+      continue;
+    }
+    const md = readMarkdownLink(source, index);
+    if (md) {
+      flush();
+      pieces.push(md.piece);
+      index = md.next;
+      continue;
+    }
+    text += source[index];
+    index += 1;
+  }
+  flush();
+  return pieces;
+}
+function readInlineCode(source, index) {
+  if (source[index] !== "`") return void 0;
+  let ticks = 0;
+  while (source[index + ticks] === "`") ticks += 1;
+  let cursor = index + ticks;
+  while (cursor < source.length) {
+    if (source[cursor] === "`") {
+      let close = 0;
+      while (source[cursor + close] === "`") close += 1;
+      if (close === ticks) {
+        return { text: source.slice(index, cursor + close), next: cursor + close };
+      }
+      cursor += close;
+      continue;
+    }
+    cursor += 1;
+  }
+  return void 0;
+}
+function readWikiLink(source, index) {
+  if (index > 0 && source[index - 1] === "\\") return void 0;
+  const embed = source.startsWith("![[", index);
+  const start = embed ? index : source.startsWith("[[", index) ? index : -1;
+  if (start === -1) return void 0;
+  const contentStart = start + (embed ? 3 : 2);
+  const end = source.indexOf("]]", contentStart);
+  if (end === -1) return void 0;
+  const raw = source.slice(start, end + 2);
+  const inner = source.slice(contentStart, end);
+  const aliasAt = inner.indexOf("|");
+  const targetPart = aliasAt === -1 ? inner : inner.slice(0, aliasAt);
+  const label2 = aliasAt === -1 ? void 0 : inner.slice(aliasAt + 1);
+  const headingAt = targetPart.indexOf("#");
+  const target = (headingAt === -1 ? targetPart : targetPart.slice(0, headingAt)).trim();
+  const heading2 = headingAt === -1 ? void 0 : targetPart.slice(headingAt + 1).trim();
+  if (!target) return void 0;
+  return {
+    piece: { kind: "wiki", embed, raw, target, heading: heading2, label: label2 },
+    next: end + 2
+  };
+}
+function readMarkdownLink(source, index) {
+  const embed = source.startsWith("![", index);
+  if (!embed && source[index] !== "[") return void 0;
+  if (source.startsWith("![[", index) || source.startsWith("[[", index)) return void 0;
+  const labelStart = index + (embed ? 2 : 1);
+  const labelEnd = findBalanced(source, labelStart, "[", "]");
+  if (labelEnd === -1 || source[labelEnd + 1] !== "(") return void 0;
+  const hrefStart = labelEnd + 2;
+  const hrefEnd = findBalanced(source, hrefStart, "(", ")");
+  if (hrefEnd === -1) return void 0;
+  const label2 = source.slice(labelStart, labelEnd);
+  const rawDest = source.slice(hrefStart, hrefEnd).trim();
+  const parsed = parseLinkDestination(rawDest);
+  if (!parsed || !isLocalHref(parsed.href)) return void 0;
+  return {
+    piece: {
+      kind: "mdlink",
+      embed,
+      label: label2,
+      href: parsed.href,
+      title: parsed.title,
+      raw: source.slice(index, hrefEnd + 1)
+    },
+    next: hrefEnd + 1
+  };
+}
+function findBalanced(source, start, open, close) {
+  let depth = 1;
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === "\\" && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+function parseLinkDestination(raw) {
+  if (!raw) return void 0;
+  if (raw.startsWith("<")) {
+    const end = raw.indexOf(">");
+    if (end === -1) return void 0;
+    const href = raw.slice(1, end).trim();
+    const rest = raw.slice(end + 1).trim();
+    return { href, ...rest ? { title: rest } : {} };
+  }
+  const titleMatch = raw.match(/^(\S+)\s+([\"'].*[\"'])$/);
+  if (titleMatch) return { href: titleMatch[1], title: titleMatch[2] };
+  return { href: raw };
+}
+function isLocalHref(href) {
+  const lower = href.toLowerCase();
+  if (!href || href.startsWith("#") || href.startsWith("/")) return false;
+  return !/^[a-z][a-z0-9+.-]*:/.test(lower);
+}
+function stripHeading(href) {
+  const hash = href.indexOf("#");
+  if (hash === -1) return { path: href };
+  const heading2 = href.slice(hash + 1);
+  return { path: href.slice(0, hash), heading: safeDecode(heading2) };
+}
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+// src/content/sections.ts
+function stripMarkdownFrontmatter(source) {
+  return source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+}
+function extractMarkdownSection(markdown, heading2) {
+  const body = stripMarkdownFrontmatter(markdown).replace(/^\r?\n/, "");
+  if (!heading2?.trim()) return body;
+  const want = normalizeHeading(heading2);
+  const lines = body.split(/\r?\n/);
+  let start = -1;
+  let startLevel = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (!match) continue;
+    if (normalizeHeading(match[2]) === want) {
+      start = index + 1;
+      startLevel = match[1].length;
+      break;
+    }
+  }
+  if (start === -1) return null;
+  const output = [];
+  for (let index = start; index < lines.length; index += 1) {
+    const match = lines[index].match(/^(#{1,6})\s+/);
+    if (match && match[1].length <= startLevel) break;
+    output.push(lines[index]);
+  }
+  return output.join("\n").trim();
+}
+function normalizeHeading(heading2) {
+  return heading2.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+// src/content/assets.ts
+var IMAGE_EXTENSIONS = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"]);
+function fileExtension(name) {
+  return name.split(".").pop()?.toLowerCase() ?? "";
+}
+function isImageFile(name) {
+  return IMAGE_EXTENSIONS.has(fileExtension(name));
+}
+function isPdfFile(name) {
+  return fileExtension(name) === "pdf";
+}
+function assetMedia(name) {
+  if (isImageFile(name)) return "image";
+  if (isPdfFile(name)) return "pdf";
+  return "file";
+}
+function assetHashKey(siteId, hash) {
+  return `hash:${siteId}:${hash}`;
+}
+function lookupCachedAsset(assets, siteId, localPath, hash) {
+  const byPath = assets[localPath];
+  if (byPath?.siteId === siteId && byPath.hash === hash) return byPath;
+  const byHash = assets[assetHashKey(siteId, hash)];
+  if (byHash?.siteId === siteId && byHash.hash === hash) return byHash;
+  return void 0;
+}
+function storeCachedAsset(assets, record) {
+  assets[record.localPath] = record;
+  if (record.siteId && record.hash) {
+    assets[assetHashKey(record.siteId, record.hash)] = { ...record };
+  }
+}
+async function retryOnTransientError(run, attempts = 3) {
+  let last;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      last = error;
+      if (!isTransientError(error) || attempt === attempts) throw error;
+    }
+  }
+  throw last;
+}
+function isTransientError(error) {
+  const status = error?.status;
+  if (typeof status === "number") {
+    return status === 429 || status >= 500;
+  }
+  return true;
+}
+
 // src/content/paths.ts
 var PUBLISH_STATES = ["draft", "published", "scheduled"];
 function normalizeWikiPath(input) {
@@ -6572,12 +6889,17 @@ function normalizeWikiPath(input) {
 function sanitizeFolderPath(input) {
   return input.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").replace(/\s+/g, "-").replace(/\/{2,}/g, "/");
 }
+function headingSlug(heading2) {
+  const trimmed = heading2.trim();
+  if (!trimmed) return "";
+  const slug = trimmed.toLowerCase().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}\p{M}-]+/gu, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  return encodeURIComponent(slug || trimmed);
+}
 function publicHref(locale, folderPath, fileName2, heading2) {
   const segments = [locale, ...folderPath.split("/"), fileName2].filter((segment) => segment.length > 0).map((segment) => encodeURIComponent(segment));
   let href = `/${segments.join("/")}`;
   if (heading2?.trim()) {
-    const slug = heading2.trim().toLowerCase().replace(/\s+/g, "-");
-    href += `#${encodeURIComponent(slug)}`;
+    href += `#${headingSlug(heading2)}`;
   }
   return href;
 }
@@ -6585,8 +6907,7 @@ function pageHref(locale, wikiPath, heading2) {
   const segments = [locale, ...wikiPath.split("/")].filter((segment) => segment.length > 0).map((segment) => encodeURIComponent(segment));
   let href = `/${segments.join("/")}`;
   if (heading2?.trim()) {
-    const slug = heading2.trim().toLowerCase().replace(/\s+/g, "-");
-    href += `#${encodeURIComponent(slug)}`;
+    href += `#${headingSlug(heading2)}`;
   }
   return href;
 }
@@ -6791,6 +7112,153 @@ var DEFAULT_SETTINGS = {
   queueServerRender: true
 };
 var SCHEMA_VERSION = 1;
+
+// src/content/links.ts
+function pageLinkFromFrontmatter(frontmatter, destPath, destBasename, fallbackLocale, heading2) {
+  const meta = migrateLegacyFrontmatter(frontmatter);
+  const path = normalizeWikiPath(meta.path ?? "");
+  if (!path) {
+    return { warning: `${destPath} \u6CA1\u6709 wikiPath \u6216 wiki.path\uFF0C\u5185\u90E8\u94FE\u63A5\u4FDD\u6301\u539F\u6837` };
+  }
+  const locale = meta.locale || fallbackLocale;
+  return {
+    href: pageHref(locale, path, heading2),
+    label: meta.title || destBasename,
+    asPageLink: true,
+    media: "page"
+  };
+}
+
+// src/sync/links.ts
+var MAX_ASSET_BYTES = 10 * 1024 * 1024;
+var MAX_EMBED_DEPTH = 3;
+async function resolveWikiLink(ctx, source, target, heading2, embed, stack = []) {
+  const dest = ctx.app.metadataCache.getFirstLinkpathDest(target, source.path);
+  if (!dest) {
+    return { warning: `${source.path}\uFF1A\u627E\u4E0D\u5230 [[${target}]]` };
+  }
+  if (dest.extension === "md") {
+    if (embed) return transcludeMarkdown(ctx, source, dest, target, heading2, stack);
+    return pageLinkFor(ctx, dest, heading2);
+  }
+  return resolveAttachment(ctx, source, dest, embed);
+}
+async function resolveMarkdownLink(ctx, source, href, embed, stack = []) {
+  if (!isLocalHref(href)) return void 0;
+  const decoded = stripHeading(safeDecode2(href));
+  const dest = ctx.app.metadataCache.getFirstLinkpathDest(decoded.path, source.path);
+  if (!dest) {
+    return { warning: `${source.path}\uFF1A\u627E\u4E0D\u5230\u672C\u5730\u94FE\u63A5 ${href}` };
+  }
+  if (dest.extension === "md") {
+    if (embed) return transcludeMarkdown(ctx, source, dest, dest.basename, decoded.heading, stack);
+    return pageLinkFor(ctx, dest, decoded.heading);
+  }
+  return resolveAttachment(ctx, source, dest, embed);
+}
+function pageLinkFor(ctx, dest, heading2) {
+  const frontmatter = ctx.app.metadataCache.getFileCache(dest)?.frontmatter;
+  return pageLinkFromFrontmatter(frontmatter, dest.path, dest.basename, ctx.locale, heading2);
+}
+async function transcludeMarkdown(ctx, source, dest, target, heading2, stack) {
+  const chain = [...stack, source.path];
+  if (chain.includes(dest.path) || chain.length > MAX_EMBED_DEPTH) {
+    const link2 = pageLinkFor(ctx, dest, heading2);
+    return {
+      ...link2,
+      asPageLink: true,
+      warning: `${source.path}\uFF1A\u5D4C\u5165 ![[${target}]] \u53D1\u751F\u5FAA\u73AF\u6216\u5C42\u7EA7\u8FC7\u6DF1\uFF0C\u5DF2\u6539\u6210\u9875\u9762\u94FE\u63A5`
+    };
+  }
+  const markdown = await ctx.app.vault.read(dest);
+  const section = extractMarkdownSection(markdown, heading2);
+  if (section == null) {
+    const link2 = pageLinkFor(ctx, dest, heading2);
+    return {
+      ...link2,
+      asPageLink: true,
+      warning: `${source.path}\uFF1A\u627E\u4E0D\u5230 ![[${target}]] \u4E2D\u7684\u6807\u9898 ${heading2}`
+    };
+  }
+  const body = section || stripMarkdownFrontmatter(markdown);
+  const inner = await transformMarkdown(
+    body,
+    (innerTarget, innerHeading, innerEmbed) => resolveWikiLink(ctx, dest, innerTarget, innerHeading, innerEmbed, chain),
+    (innerHref, innerEmbed) => resolveMarkdownLink(ctx, dest, innerHref, innerEmbed, chain)
+  );
+  if (inner.errors.length) {
+    return { failed: true, warning: inner.errors.join("\uFF1B") };
+  }
+  return {
+    transclusion: inner.markdown,
+    warning: inner.warnings.length ? inner.warnings.join("\uFF1B") : void 0
+  };
+}
+async function resolveAttachment(ctx, source, dest, _embed) {
+  const media = assetMedia(dest.name);
+  if (dest.stat.size > MAX_ASSET_BYTES) {
+    return { failed: true, warning: `${source.path}\uFF1A${dest.name} \u8D85\u8FC7 10 MB\uFF0C\u672A\u4E0A\u4F20` };
+  }
+  const folderPath = plannedAssetFolder(ctx, dest);
+  if (!ctx.allowUpload) {
+    return {
+      href: publicHref(ctx.locale, folderPath, dest.name),
+      label: dest.basename,
+      media
+    };
+  }
+  if (!ctx.client) {
+    return { failed: true, warning: `${source.path}\uFF1A\u65E0\u6CD5\u4E0A\u4F20 ${dest.name}` };
+  }
+  const bytes = await ctx.app.vault.readBinary(dest);
+  const hash = await sha256Bytes(bytes);
+  const cached = lookupCachedAsset(ctx.store.assets, ctx.siteId, dest.path, hash);
+  if (cached) {
+    return {
+      href: publicHref(ctx.locale, cached.folderPath, cached.fileName),
+      label: dest.basename,
+      media
+    };
+  }
+  try {
+    const asset = await retryOnTransientError(
+      () => ctx.client.uploadAsset(ctx.siteId, dest.name, bytes, mimeType(dest.name), folderPath, ctx.locale)
+    );
+    storeCachedAsset(ctx.store.assets, {
+      localPath: dest.path,
+      siteId: ctx.siteId,
+      assetId: asset.id,
+      folderPath: asset.folderPath ?? folderPath,
+      fileName: asset.fileName,
+      hash,
+      lastUploadTime: Date.now()
+    });
+    await ctx.store.persist();
+    return {
+      href: publicHref(ctx.locale, asset.folderPath ?? folderPath, asset.fileName),
+      label: dest.basename,
+      media
+    };
+  } catch (error) {
+    if (error instanceof WikiHttpError && (error.status === 401 || error.status === 403)) {
+      return { failed: true, warning: `${source.path}\uFF1A\u4E0A\u4F20 ${dest.name} \u5931\u8D25\uFF1A${error.message}` };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return { failed: true, warning: `${source.path}\uFF1A\u4E0A\u4F20 ${dest.name} \u5931\u8D25\uFF1A${message}` };
+  }
+}
+function plannedAssetFolder(ctx, dest) {
+  return sanitizeFolderPath(
+    [ctx.settings.assetFolder.trim() || "attachments", dest.parent?.path === "/" ? "" : dest.parent?.path ?? ""].filter((segment) => Boolean(segment)).join("/")
+  );
+}
+function safeDecode2(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 // src/mapping/config.ts
 var STRATEGIES = /* @__PURE__ */ new Set(["same", "separate", "hybrid"]);
@@ -9629,158 +10097,6 @@ function unique(values) {
   return result;
 }
 
-// src/content/markdown.ts
-var FENCE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
-async function transformMarkdown(source, resolveWiki, resolveLocal) {
-  const warnings = [];
-  const output = [];
-  let cursor = 0;
-  for (const match of source.matchAll(FENCE)) {
-    const index = match.index ?? 0;
-    if (index > cursor) {
-      output.push(await transformProse(source.slice(cursor, index), resolveWiki, resolveLocal, warnings));
-    }
-    output.push(match[0]);
-    cursor = index + match[0].length;
-  }
-  if (cursor < source.length) {
-    output.push(await transformProse(source.slice(cursor), resolveWiki, resolveLocal, warnings));
-  }
-  return { markdown: output.join(""), warnings };
-}
-async function transformProse(source, resolveWiki, resolveLocal, warnings) {
-  const pieces = tokenizeProse(source);
-  let output = "";
-  for (const piece of pieces) {
-    if (piece.kind === "text" || piece.kind === "code") {
-      output += piece.text;
-      continue;
-    }
-    if (piece.kind === "wiki") {
-      const resolved2 = await resolveWiki(piece.target, piece.heading, piece.embed);
-      output += renderResolved(piece.embed, piece.label || piece.target, resolved2, piece.raw, warnings);
-      continue;
-    }
-    const resolved = await resolveLocal(piece.href, piece.embed);
-    if (!resolved) {
-      output += piece.embed ? `![${piece.label}](${piece.href})` : `[${piece.label}](${piece.href})`;
-      continue;
-    }
-    output += renderResolved(
-      piece.embed,
-      piece.label || resolved.label || piece.href,
-      resolved,
-      piece.embed ? `![${piece.label}](${piece.href})` : `[${piece.label}](${piece.href})`,
-      warnings
-    );
-  }
-  return output;
-}
-function renderResolved(embed, label2, resolved, fallback, warnings) {
-  if (resolved.warning) warnings.push(resolved.warning);
-  if (!resolved.href) return fallback;
-  const text = escapeLinkLabel(resolved.label || label2);
-  const href = resolved.href;
-  return embed ? `![${text}](${href})` : `[${text}](${href})`;
-}
-function escapeLinkLabel(label2) {
-  return label2.replace(/\\/g, "\\\\").replace(/\[/g, "\\[").replace(/\]/g, "\\]");
-}
-function tokenizeProse(source) {
-  const pieces = [];
-  let text = "";
-  let index = 0;
-  const flush = () => {
-    if (text) {
-      pieces.push({ kind: "text", text });
-      text = "";
-    }
-  };
-  while (index < source.length) {
-    if (source[index] === "`") {
-      const end = source.indexOf("`", index + 1);
-      if (end !== -1) {
-        flush();
-        pieces.push({ kind: "code", text: source.slice(index, end + 1) });
-        index = end + 1;
-        continue;
-      }
-    }
-    const wiki = readWikiLink(source, index);
-    if (wiki) {
-      flush();
-      pieces.push(wiki.piece);
-      index = wiki.next;
-      continue;
-    }
-    const md = readMarkdownLink(source, index);
-    if (md) {
-      flush();
-      pieces.push(md.piece);
-      index = md.next;
-      continue;
-    }
-    text += source[index];
-    index += 1;
-  }
-  flush();
-  return pieces;
-}
-function readWikiLink(source, index) {
-  const embed = source.startsWith("![[", index);
-  const start = embed ? index : source.startsWith("[[", index) ? index : -1;
-  if (start === -1) return void 0;
-  const contentStart = start + (embed ? 3 : 2);
-  const end = source.indexOf("]]", contentStart);
-  if (end === -1) return void 0;
-  const raw = source.slice(start, end + 2);
-  const inner = source.slice(contentStart, end);
-  const aliasAt = inner.indexOf("|");
-  const targetPart = aliasAt === -1 ? inner : inner.slice(0, aliasAt);
-  const label2 = aliasAt === -1 ? void 0 : inner.slice(aliasAt + 1);
-  const headingAt = targetPart.indexOf("#");
-  const target = (headingAt === -1 ? targetPart : targetPart.slice(0, headingAt)).trim();
-  const heading2 = headingAt === -1 ? void 0 : targetPart.slice(headingAt + 1).trim();
-  if (!target) return void 0;
-  return {
-    piece: { kind: "wiki", embed, raw, target, heading: heading2, label: label2 },
-    next: end + 2
-  };
-}
-function readMarkdownLink(source, index) {
-  const embed = source.startsWith("![", index);
-  if (!embed && source[index] !== "[") return void 0;
-  const labelStart = index + (embed ? 2 : 1);
-  const labelEnd = source.indexOf("]", labelStart);
-  if (labelEnd === -1 || source[labelEnd + 1] !== "(") return void 0;
-  const hrefStart = labelEnd + 2;
-  const hrefEnd = source.indexOf(")", hrefStart);
-  if (hrefEnd === -1) return void 0;
-  const label2 = source.slice(labelStart, labelEnd);
-  let href = source.slice(hrefStart, hrefEnd).trim();
-  let title;
-  const titleMatch = href.match(/^(\S+)\s+(["'].*["'])$/);
-  if (titleMatch) {
-    href = titleMatch[1];
-    title = titleMatch[2];
-  }
-  if (!isLocalHref(href)) return void 0;
-  return {
-    piece: { kind: "mdlink", embed, label: label2, href, title },
-    next: hrefEnd + 1
-  };
-}
-function isLocalHref(href) {
-  const lower = href.toLowerCase();
-  if (!href || href.startsWith("#") || href.startsWith("/")) return false;
-  return !/^[a-z][a-z0-9+.-]*:/.test(lower);
-}
-function stripHeading(href) {
-  const hash = href.indexOf("#");
-  if (hash === -1) return { path: href };
-  return { path: href.slice(0, hash), heading: decodeURIComponent(href.slice(hash + 1)) };
-}
-
 // src/storage/records.ts
 function syncedPageRecord(input) {
   return {
@@ -10006,7 +10322,6 @@ function conflictPaths(targets) {
 
 // src/sync/engine.ts
 var FORMAT_VERSION = 2;
-var MAX_ASSET_BYTES = 10 * 1024 * 1024;
 marked.use({ gfm: true, breaks: false });
 async function syncFiles(app, settings, store, files) {
   const startedAt = Date.now();
@@ -10161,12 +10476,23 @@ async function syncOne(app, client, settings, store, site, job) {
     if (plan.action === "error") {
       throw new Error(planMessage(plan, warnings) || "\u540C\u6B65\u51B3\u7B56\u5931\u8D25");
     }
+    const linkCtx = {
+      app,
+      client,
+      settings,
+      store,
+      siteId,
+      locale,
+      allowUpload: true
+    };
     const transformed = await transformMarkdown(
       body,
-      (target, heading2, embed) => resolveWikiLink(app, client, settings, store, siteId, file, locale, target, heading2, embed),
-      (href, embed) => resolveMarkdownLink(app, client, settings, store, siteId, file, locale, href, embed)
+      (target, heading2, embed) => resolveWikiLink(linkCtx, file, target, heading2, embed),
+      (href, embed) => resolveMarkdownLink(linkCtx, file, href, embed)
     );
     warnings.push(...transformed.warnings);
+    const blocked = publishBlockedReason(transformed);
+    if (blocked) throw new Error(blocked);
     const html2 = await marked.parse(transformed.markdown);
     const page = {
       path: wikiPath,
@@ -10261,68 +10587,6 @@ async function executeWrite(client, siteId, action, remote, page, wikiPath, loca
     throw error;
   }
 }
-async function resolveWikiLink(app, client, settings, store, siteId, source, locale, target, heading2, embed) {
-  const dest = app.metadataCache.getFirstLinkpathDest(target, source.path);
-  if (!dest) {
-    return { warning: `${source.path}\uFF1A\u627E\u4E0D\u5230 [[${target}]]` };
-  }
-  if (dest.extension === "md") {
-    const link2 = await pageLink(app, locale, dest, heading2);
-    if (embed && link2.href) {
-      link2.warning = link2.warning ? `${link2.warning}\uFF1B\u672A\u5C55\u5F00\u5D4C\u5165 ![[${target}]]` : `${source.path}\uFF1A\u672A\u5C55\u5F00\u5D4C\u5165 ![[${target}]]\uFF0C\u5DF2\u6539\u6210\u9875\u9762\u94FE\u63A5`;
-    }
-    return link2;
-  }
-  return uploadLinkedFile(app, client, settings, store, siteId, source, locale, dest, embed);
-}
-async function resolveMarkdownLink(app, client, settings, store, siteId, source, locale, href, embed) {
-  if (!isLocalHref(href)) return void 0;
-  const decoded = stripHeading(safeDecode(href));
-  const dest = app.metadataCache.getFirstLinkpathDest(decoded.path, source.path);
-  if (!dest) {
-    return { warning: `${source.path}\uFF1A\u627E\u4E0D\u5230\u672C\u5730\u94FE\u63A5 ${href}` };
-  }
-  if (dest.extension === "md") return pageLink(app, locale, dest, decoded.heading);
-  return uploadLinkedFile(app, client, settings, store, siteId, source, locale, dest, embed);
-}
-async function pageLink(app, locale, dest, heading2) {
-  const frontmatter = app.metadataCache.getFileCache(dest)?.frontmatter;
-  const wikiPath = normalizeWikiPath(asString(frontmatter?.wikiPath) ?? "");
-  if (!wikiPath) {
-    return { warning: `${dest.path} \u6CA1\u6709 wikiPath\uFF0C\u5185\u90E8\u94FE\u63A5\u4FDD\u6301\u539F\u6837` };
-  }
-  const targetLocale = asString(frontmatter?.wikiLocale) || locale;
-  return { href: pageHref(targetLocale, wikiPath, heading2), label: asString(frontmatter?.wikiTitle) || dest.basename };
-}
-async function uploadLinkedFile(app, client, settings, store, siteId, source, locale, dest, embed) {
-  if (dest.stat.size > MAX_ASSET_BYTES) {
-    return { warning: `${source.path}\uFF1A${dest.name} \u8D85\u8FC7 10 MB\uFF0C\u672A\u4E0A\u4F20` };
-  }
-  const bytes = await app.vault.readBinary(dest);
-  const hash = await sha256Bytes(bytes);
-  const cached = store.assets[dest.path];
-  if (cached?.siteId === siteId && cached.hash === hash) {
-    return { href: publicHref(locale, cached.folderPath, cached.fileName), label: dest.basename };
-  }
-  const folderPath = sanitizeFolderPath(
-    [settings.assetFolder.trim() || "attachments", dest.parent?.path === "/" ? "" : dest.parent?.path ?? ""].filter((segment) => Boolean(segment)).join("/")
-  );
-  const asset = await client.uploadAsset(siteId, dest.name, bytes, mimeType(dest.name), folderPath, locale);
-  store.assets[dest.path] = {
-    localPath: dest.path,
-    siteId,
-    assetId: asset.id,
-    folderPath: asset.folderPath ?? folderPath,
-    fileName: asset.fileName,
-    hash,
-    lastUploadTime: Date.now()
-  };
-  await store.persist();
-  return {
-    href: publicHref(locale, asset.folderPath ?? folderPath, asset.fileName),
-    label: embed ? "" : dest.basename
-  };
-}
 async function hashReferencedAssets(app, source) {
   const hashes = {};
   const cache = app.metadataCache.getFileCache(source);
@@ -10353,13 +10617,6 @@ async function readFrontmatter(app, file) {
     return void 0;
   }
   return void 0;
-}
-function safeDecode(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -10549,9 +10806,11 @@ var SyncView = class extends import_obsidian4.ItemView {
     renderWikiSettings(root.createDiv(), this.plugin);
     const actions = root.createDiv({ cls: "wiki-sync-actions" });
     this.button(actions, "\u6620\u5C04\u9884\u89C8", () => this.plugin.previewMappings());
+    this.button(actions, "Markdown \u8F6C\u6362\u9884\u89C8", () => this.plugin.previewConversion());
     this.button(actions, "\u540C\u6B65\u5168\u90E8", () => this.plugin.syncAll());
     this.button(actions, "\u540C\u6B65\u5F53\u524D\u7B14\u8BB0", () => this.plugin.syncActive());
     this.renderPreview(root, this.plugin.lastMappingPreview);
+    this.renderConversion(root, this.plugin.lastConversionPreview);
     this.renderReport(root, this.plugin.lastReport);
   }
   renderPreview(root, preview) {
@@ -10610,6 +10869,43 @@ var SyncView = class extends import_obsidian4.ItemView {
       tr.createEl("td", {
         text: row.status === "conflict" ? `${source} \xB7 \u51B2\u7A81` : source
       });
+    }
+  }
+  renderConversion(root, preview) {
+    const section = root.createDiv({ cls: "wiki-sync-preview wiki-sync-conversion-preview" });
+    section.createEl("h4", { text: "Markdown \u8F6C\u6362\u9884\u89C8" });
+    if (!preview) {
+      section.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: "\u70B9\u51FB\u300CMarkdown \u8F6C\u6362\u9884\u89C8\u300D\u53EF\u5728\u672C\u5730\u67E5\u770B\u94FE\u63A5\u3001\u5D4C\u5165\u548C\u9644\u4EF6\u8F6C\u6362\u7ED3\u679C\uFF0C\u4E0D\u4F1A\u4E0A\u4F20\u6216\u8BBF\u95EE Wiki.js\u3002"
+      });
+      return;
+    }
+    const blocked = preview.items.filter((item) => item.errors.length).length;
+    const warned = preview.items.filter((item) => item.warnings.length).length;
+    section.createEl("p", {
+      cls: "wiki-sync-muted",
+      text: `\u5DF2\u9884\u89C8 ${preview.items.length} \u7BC7\u7B14\u8BB0\u3002${blocked ? `\u5176\u4E2D ${blocked} \u7BC7\u5B58\u5728\u4F1A\u963B\u6B62\u53D1\u5E03\u7684\u9644\u4EF6\u95EE\u9898\u3002` : ""}${warned ? ` ${warned} \u7BC7\u6709\u63D0\u793A\u3002` : ""}`.trim()
+    });
+    if (!preview.items.length) {
+      section.createEl("p", { cls: "wiki-sync-muted", text: "\u5E93\u91CC\u6CA1\u6709 Markdown \u7B14\u8BB0\u3002" });
+      return;
+    }
+    for (const item of preview.items) {
+      const row = section.createDiv({ cls: "wiki-sync-conversion-item" });
+      const heading2 = row.createDiv({ cls: "wiki-sync-conversion-heading" });
+      heading2.createEl("strong", { text: item.localPath });
+      heading2.createSpan({
+        cls: item.errors.length ? "wiki-sync-error" : item.warnings.length ? "wiki-sync-muted" : "wiki-sync-muted",
+        text: item.errors.length ? "\u4F1A\u963B\u6B62\u53D1\u5E03" : item.warnings.length ? "\u6709\u63D0\u793A" : "\u53EF\u8F6C\u6362"
+      });
+      for (const error of item.errors) {
+        row.createEl("p", { cls: "wiki-sync-error", text: error });
+      }
+      for (const warning of item.warnings) {
+        row.createEl("p", { cls: "wiki-sync-muted", text: warning });
+      }
+      row.createEl("pre", { cls: "wiki-sync-preview-markdown", text: item.markdown });
     }
   }
   renderReport(root, report) {
@@ -10683,6 +10979,7 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
     this.assets = {};
     this.lastReport = null;
     this.lastMappingPreview = null;
+    this.lastConversionPreview = null;
     this.syncing = false;
     this.tokenWrite = Promise.resolve();
     /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
@@ -10712,6 +11009,13 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
       name: "\u9884\u89C8 Wiki \u76EE\u5F55\u6620\u5C04",
       callback: () => {
         void this.previewMappings();
+      }
+    });
+    this.addCommand({
+      id: "preview-conversion",
+      name: "\u9884\u89C8 Markdown \u8F6C\u6362",
+      callback: () => {
+        void this.previewConversion();
       }
     });
     this.addCommand({
@@ -10835,6 +11139,48 @@ var WikiSyncPlugin = class extends import_obsidian5.Plugin {
       return;
     }
     await this.runSync([file]);
+  }
+  /** Compute a local Markdown conversion preview without uploading or contacting Wiki.js. */
+  async previewConversion() {
+    const notice = new import_obsidian5.Notice("\u6B63\u5728\u9884\u89C8 Markdown \u8F6C\u6362\u2026", 0);
+    try {
+      this.lastConversionPreview = await this.buildConversionPreview();
+      notice.hide();
+      const items = this.lastConversionPreview.items;
+      const blocked = items.filter((item) => item.errors.length).length;
+      const warn2 = items.reduce((sum, item) => sum + item.warnings.length, 0);
+      new import_obsidian5.Notice(
+        blocked ? `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\uFF0C\u5176\u4E2D ${blocked} \u7BC7\u5B58\u5728\u4F1A\u963B\u6B62\u53D1\u5E03\u7684\u9644\u4EF6\u95EE\u9898\u3002` : warn2 ? `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\uFF0C\u5171 ${warn2} \u6761\u63D0\u793A\u3002` : `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\u7684\u8F6C\u6362\u7ED3\u679C\u3002`
+      );
+      await this.activateView();
+      this.refreshView();
+    } catch (error) {
+      notice.hide();
+      new import_obsidian5.Notice(error instanceof Error ? error.message : String(error));
+    }
+  }
+  async buildConversionPreview() {
+    const files = this.app.vault.getMarkdownFiles();
+    const ctx = {
+      app: this.app,
+      settings: this.settings,
+      store: { assets: this.assets, persist: () => this.persist() },
+      siteId: this.settings.siteId,
+      locale: this.settings.locale || "zh",
+      allowUpload: false
+    };
+    const items = [];
+    for (const file of files) {
+      const source = await this.app.vault.read(file);
+      const body = stripMarkdownFrontmatter(source).replace(/^\r?\n/, "");
+      const transformed = await transformMarkdown(
+        body,
+        (target, heading2, embed) => resolveWikiLink(ctx, file, target, heading2, embed),
+        (href, embed) => resolveMarkdownLink(ctx, file, href, embed)
+      );
+      items.push({ localPath: file.path, ...transformed });
+    }
+    return { items, scope: "vault" };
   }
   /** Compute a local mapping preview without contacting Wiki.js. */
   async previewMappings() {

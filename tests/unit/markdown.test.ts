@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLocalHref, stripHeading, transformMarkdown } from "../../src/content/markdown";
+import { isLocalHref, publishBlockedReason, stripHeading, transformMarkdown } from "../../src/content/markdown";
 import { normalizeWikiPath, pageHref } from "../../src/content/paths";
 
 describe("markdown transform", () => {
@@ -28,6 +28,7 @@ describe("markdown transform", () => {
     expect(result.markdown).toContain("[web](https://example.com)");
     expect(result.markdown).toContain("![shot.png](/zh/shot.png)");
     expect(result.markdown).toContain("![pic](/zh/attachments/images/a.png)");
+    expect(result.errors).toEqual([]);
     expect(normalizeWikiPath(" Tech/Vue_Notes ")).toBe("tech/vue-notes");
   });
 
@@ -35,12 +36,13 @@ describe("markdown transform", () => {
     const result = await transformMarkdown("See [[Missing#Section|Label]]", async () => ({ warning: "missing page" }), async () => undefined);
     expect(result.markdown).toContain("[[Missing#Section|Label]]");
     expect(result.warnings).toEqual(["missing page"]);
+    expect(result.errors).toEqual([]);
   });
 
   it("passes the heading through to the resolved href", async () => {
     const result = await transformMarkdown(
       "[[Note#Section|Label]]",
-      async (target, heading) => ({ href: pageHref("zh", normalizeWikiPath(target), heading) }),
+      async (target, heading) => ({ href: pageHref("zh", normalizeWikiPath(target), heading), asPageLink: true }),
       async () => undefined,
     );
     expect(result.markdown).toBe("[Label](/zh/note#section)");
@@ -48,9 +50,20 @@ describe("markdown transform", () => {
 
   it("classifies local hrefs", () => {
     expect(isLocalHref("images/a.png")).toBe(true);
+    expect(isLocalHref("../images/a.png")).toBe(true);
     expect(isLocalHref("https://example.com")).toBe(false);
     expect(isLocalHref("#heading")).toBe(false);
     expect(isLocalHref("/absolute")).toBe(false);
     expect(stripHeading("images/a.png#Part")).toEqual({ path: "images/a.png", heading: "Part" });
+  });
+
+  it("blocks publishing when an attachment resolution fails", async () => {
+    const result = await transformMarkdown(
+      "See ![[shot.png]]",
+      async () => ({ failed: true, warning: "upload failed" }),
+      async () => undefined,
+    );
+    expect(result.markdown).toContain("![[shot.png]]");
+    expect(publishBlockedReason(result)).toContain("已取消发布");
   });
 });
