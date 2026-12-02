@@ -3,7 +3,7 @@ import type { DocumentIdentity } from "./identity";
 /**
  * Hashes recorded the last time a page was known to match on both sides.
  * A baseline is reliable only when both hashes and `remotePageId` are set.
- * The live sync engine does not populate `lastSyncedRemoteHash` yet.
+ * `lastSyncedRemoteHash` is the hash of the remote page, never a copy of the local hash.
  */
 export interface SyncBaseline {
   lastSyncedLocalHash: string;
@@ -16,7 +16,6 @@ export interface SyncBaseline {
 /**
  * Offline sync decision. `remote-changed` is included so a remote-only edit
  * is not reported as `skip` (nothing changed) or `update` (safe to write).
- * Past-tense results of the live engine stay on `SyncResultAction`.
  */
 export type SyncAction = "create" | "update" | "skip" | "conflict" | "adopt" | "error" | "remote-changed";
 
@@ -30,8 +29,15 @@ export interface SyncPlanItem {
   reason?: string;
 }
 
-/** Outcome strings the current sync engine and panel already show. */
-export type SyncResultAction = "created" | "updated" | "skipped" | "error";
+/** Outcome strings shown by the live engine and the sync panel. */
+export type SyncResultAction =
+  | "created"
+  | "updated"
+  | "skipped"
+  | "error"
+  | "conflict"
+  | "remote-changed"
+  | "adopted";
 
 export interface SyncItemResult {
   localPath: string;
@@ -48,6 +54,9 @@ export interface SyncReport {
   skipped: number;
   ignored: number;
   failed: number;
+  conflicts: number;
+  remoteChanged: number;
+  adopted: number;
   items: SyncItemResult[];
 }
 
@@ -56,4 +65,24 @@ export interface SyncHistoryEntry {
   localPath: string;
   action: string;
   message?: string;
+}
+
+export function buildSyncReport(startedAt: number, ignored: number, items: SyncItemResult[]): SyncReport {
+  return {
+    startedAt,
+    finishedAt: Date.now(),
+    created: count(items, "created"),
+    updated: count(items, "updated"),
+    skipped: count(items, "skipped"),
+    ignored,
+    failed: count(items, "error"),
+    conflicts: count(items, "conflict"),
+    remoteChanged: count(items, "remote-changed"),
+    adopted: count(items, "adopted"),
+    items,
+  };
+}
+
+function count(items: SyncItemResult[], action: SyncResultAction): number {
+  return items.filter((item) => item.action === action).length;
 }

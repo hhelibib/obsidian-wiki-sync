@@ -5,14 +5,17 @@ import { MappingResolver } from "../../src/mapping/resolver";
 import type { WikiMappingConfig } from "../../src/types";
 
 const fixture = readFileSync(new URL("../fixtures/wiki-config.yaml", import.meta.url), "utf8");
+const documentsFixture = readFileSync(new URL("../fixtures/wiki-config-documents.yaml", import.meta.url), "utf8");
 
 describe("mapping config", () => {
   it("loads the fixture yaml", () => {
     expect(parseMappingConfig(fixture)).toEqual({
+      schemaVersion: 1,
       strategy: "hybrid",
       siteId: "example-site",
       defaultLocale: "zh-CN",
       remotePrefix: "docs",
+      documents: [],
       rules: [
         { match: "journal/**", strategy: "separate", remotePrefix: "diary", locale: "zh-CN" },
         { match: "notes/**", strategy: "same" },
@@ -21,8 +24,27 @@ describe("mapping config", () => {
     });
   });
 
+  it("loads document collections and accepts site as an alias of siteId", () => {
+    expect(parseMappingConfig(documentsFixture)).toEqual({
+      schemaVersion: 1,
+      strategy: "hybrid",
+      siteId: "example-site",
+      defaultLocale: "zh-CN",
+      documents: [
+        { localRoot: "docs/kotlin", remoteRoot: "kotlin", strategy: "separate", version: "2.0", locale: "zh-CN" },
+        { localRoot: "journal", remoteRoot: "diary", strategy: "separate", locale: "zh-CN" },
+      ],
+      rules: [{ match: "special/override.md", strategy: "separate", remotePrefix: "pinned", version: "9" }],
+    });
+  });
+
   it("defaults an empty file and rejects an unknown strategy", () => {
-    expect(parseMappingConfig("")).toEqual({ strategy: "same", rules: [] });
+    expect(parseMappingConfig("")).toEqual({
+      schemaVersion: 1,
+      strategy: "same",
+      documents: [],
+      rules: [],
+    });
     expect(() => parseMappingConfig("strategy: sideways\n")).toThrow(/strategy/);
   });
 });
@@ -37,20 +59,23 @@ describe("mapping resolver", () => {
       siteId: "example-site",
       locale: "zh-CN",
       remotePath: "diary/2024/day-note",
+      source: "rule",
     });
     expect(resolver.resolve({ localPath: "notes/Vue Notes.md" })).toMatchObject({
       strategy: "same",
       remotePath: "notes/vue-notes",
       locale: "zh-CN",
+      source: "rule",
     });
     expect(resolver.resolve({ localPath: "archive/Old_Post.md" })).toMatchObject({
       strategy: "separate",
       siteId: "archive-site",
       remotePath: "docs/old-post",
     });
-    expect(resolver.resolve({ localPath: "notes/explicit.md", wikiPath: "Guides/Vue_Notes" }).remotePath).toBe(
-      "guides/vue-notes",
-    );
+    expect(resolver.resolve({ localPath: "notes/explicit.md", wikiPath: "Guides/Vue_Notes" })).toMatchObject({
+      remotePath: "guides/vue-notes",
+      source: "explicit-path",
+    });
     expect(resolver.resolve({ localPath: "loose/Page.md" }).remotePath).toBe("loose/page");
   });
 
@@ -89,7 +114,9 @@ describe("mapping resolver", () => {
 
   it("matches only the first glob", () => {
     const narrow: WikiMappingConfig = {
+      schemaVersion: 1,
       strategy: "same",
+      documents: [],
       rules: [
         { match: "notes/*.md", strategy: "separate", remotePrefix: "flat" },
         { match: "notes/**", strategy: "separate", remotePrefix: "nested" },
@@ -98,5 +125,25 @@ describe("mapping resolver", () => {
     const nested = new MappingResolver(narrow);
     expect(nested.resolve({ localPath: "notes/a.md" }).remotePath).toBe("flat/a");
     expect(nested.resolve({ localPath: "notes/sub/a.md" }).remotePath).toBe("nested/sub/a");
+  });
+
+  it("gives per-page rules priority over document collections, and collections over the default strategy", () => {
+    const resolverWithDocs = new MappingResolver(parseMappingConfig(documentsFixture));
+    expect(resolverWithDocs.resolve({ localPath: "special/override.md" })).toMatchObject({
+      source: "rule",
+      remotePath: "pinned/override",
+      version: "9",
+    });
+    expect(resolverWithDocs.resolve({ localPath: "docs/kotlin/intro.md" })).toMatchObject({
+      source: "collection",
+      remotePath: "kotlin/intro",
+      version: "2.0",
+      locale: "zh-CN",
+    });
+    expect(resolverWithDocs.resolve({ localPath: "loose/Page.md" })).toMatchObject({
+      source: "default",
+      remotePath: "loose/page",
+      version: "1",
+    });
   });
 });

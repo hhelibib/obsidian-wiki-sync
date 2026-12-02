@@ -1,7 +1,7 @@
 {
   "id": "obsidian-wiki-sync",
   "name": "Obsidian Wiki Sync",
-  "version": "0.1.6",
+  "version": "0.1.8",
   "minAppVersion": "1.11.5",
   "description": "把带 wikiPath 的笔记推送到自建 Wiki.js 3。",
   "author": "local",

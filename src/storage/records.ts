@@ -1,7 +1,7 @@
 import { legacyDocumentIdentity } from "../types/identity";
-import type { PageRecord } from "../types";
+import type { DocumentIdentity, PageRecord, PageSyncStatus } from "../types";
 
-/** Same skip rule the live engine uses after a record has been migrated. */
+/** Same skip rule used in older versions that only compared the local hash. Prefer decideSync. */
 export function isUnchangedPage(
   record: PageRecord | undefined,
   siteId: string,
@@ -13,6 +13,7 @@ export function isUnchangedPage(
       record.siteId === siteId &&
       record.remotePageId &&
       record.lastSyncedLocalHash === contentHash &&
+      record.lastSyncedRemoteHash &&
       record.remotePath === wikiPath &&
       record.status === "synced",
   );
@@ -20,46 +21,84 @@ export function isUnchangedPage(
 
 export function syncedPageRecord(input: {
   previous?: PageRecord;
+  identity?: DocumentIdentity;
   localPath: string;
   siteId: string;
   remotePath: string;
   remotePageId: string;
   localHash: string;
+  remoteHash: string;
+  remoteRevisionId?: string;
   syncedAt: number;
 }): PageRecord {
   return {
-    identity: input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
+    identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
     localPath: input.localPath,
     siteId: input.siteId,
     remotePath: input.remotePath,
     remotePageId: input.remotePageId,
     lastSyncedLocalHash: input.localHash,
-    // Live sync does not receive a remote content hash, so this stays empty.
-    lastSyncedRemoteHash: "",
+    lastSyncedRemoteHash: input.remoteHash,
+    ...(input.remoteRevisionId ? { remoteRevisionId: input.remoteRevisionId } : {}),
     lastSyncedAt: input.syncedAt,
     status: "synced",
   };
 }
 
+export function captureRemoteBaseline(input: {
+  previous: PageRecord;
+  siteId: string;
+  remotePath: string;
+  remotePageId: string;
+  remoteHash: string;
+  capturedAt: number;
+}): PageRecord {
+  return {
+    ...input.previous,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId,
+    lastSyncedRemoteHash: input.remoteHash,
+    lastSyncedAt: input.capturedAt,
+    status: "synced",
+    lastError: undefined,
+  };
+}
+
+export function pendingPageRecord(input: {
+  previous?: PageRecord;
+  identity?: DocumentIdentity;
+  localPath: string;
+  siteId: string;
+  remotePath: string;
+  remotePageId?: string;
+  remoteHash?: string;
+  status: Extract<PageSyncStatus, "conflict" | "remote-changed" | "local-changed" | "error">;
+  message: string;
+}): PageRecord {
+  const sameSite = input.previous?.siteId === input.siteId;
+  return {
+    identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
+    localPath: input.localPath,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId ?? (sameSite ? input.previous?.remotePageId : undefined),
+    lastSyncedLocalHash: input.previous?.lastSyncedLocalHash ?? "",
+    lastSyncedRemoteHash: input.remoteHash ?? (sameSite ? (input.previous?.lastSyncedRemoteHash ?? "") : ""),
+    remoteRevisionId: sameSite ? input.previous?.remoteRevisionId : undefined,
+    lastSyncedAt: input.previous?.lastSyncedAt ?? 0,
+    status: input.status,
+    lastError: input.message,
+  };
+}
+
 export function errorPageRecord(input: {
   previous?: PageRecord;
+  identity?: DocumentIdentity;
   localPath: string;
   siteId: string;
   remotePath: string;
   message: string;
 }): PageRecord {
-  const sameSite = input.previous?.siteId === input.siteId;
-  return {
-    identity: input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
-    localPath: input.localPath,
-    siteId: input.siteId,
-    remotePath: input.remotePath,
-    remotePageId: sameSite ? input.previous?.remotePageId : undefined,
-    lastSyncedLocalHash: input.previous?.lastSyncedLocalHash ?? "",
-    lastSyncedRemoteHash: sameSite ? (input.previous?.lastSyncedRemoteHash ?? "") : "",
-    remoteRevisionId: sameSite ? input.previous?.remoteRevisionId : undefined,
-    lastSyncedAt: input.previous?.lastSyncedAt ?? 0,
-    status: "error",
-    lastError: input.message,
-  };
+  return pendingPageRecord({ ...input, status: "error" });
 }

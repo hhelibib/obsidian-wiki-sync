@@ -69,6 +69,13 @@ describe("document identity", () => {
     });
   });
 
+  it("reads wiki.status and lets publishState win", () => {
+    expect(migrateLegacyFrontmatter({ wiki: { status: "draft" } }).publishState).toBe("draft");
+    expect(
+      migrateLegacyFrontmatter({ wiki: { status: "draft", publishState: "published" } }).publishState,
+    ).toBe("published");
+  });
+
   it("reads the sanitized local page fixture", () => {
     const markdown = readFileSync(new URL("../fixtures/local-page.md", import.meta.url), "utf8");
     const meta = migrateLegacyFrontmatter(frontmatter(markdown));

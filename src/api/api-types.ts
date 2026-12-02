@@ -17,6 +17,11 @@ export interface WikiPage {
   path: string;
   title?: string;
   locale?: string;
+  description?: string;
+  content?: string;
+  publishState?: string;
+  tags?: string[];
+  editor?: string;
 }
 
 export interface WikiAsset {

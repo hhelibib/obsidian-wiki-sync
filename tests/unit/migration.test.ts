@@ -69,8 +69,10 @@ describe("stored data migration", () => {
       pageKey: "example/page",
     });
     expect(record && "wikiPath" in record).toBe(false);
-    expect(isUnchangedPage(record, SITE, "example/page", "abc")).toBe(true);
-    expect(isUnchangedPage(record, SITE, "example/page", "other")).toBe(false);
+    // A migrated record has no remote hash yet, so it is not a safe skip.
+    expect(isUnchangedPage(record, SITE, "example/page", "abc")).toBe(false);
+    expect(isUnchangedPage({ ...record!, lastSyncedRemoteHash: "remote-hash" }, SITE, "example/page", "abc")).toBe(true);
+    expect(isUnchangedPage({ ...record!, lastSyncedRemoteHash: "remote-hash" }, SITE, "example/page", "other")).toBe(false);
     expect(isUnchangedPage(record, "other-site", "example/page", "abc")).toBe(false);
 
     const again = migrateStoredData(migrated.data);

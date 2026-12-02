@@ -12,7 +12,7 @@ export interface DecideSyncInput {
 }
 
 /**
- * Pure sync decision used by tests. `syncFiles()` does not call this.
+ * Pure sync decision used by the live engine and by tests.
  *
  * - no reliable baseline + remote missing → create
  * - no reliable baseline + remote exists → adopt (never a silent overwrite)
@@ -20,6 +20,12 @@ export interface DecideSyncInput {
  * - local changed, remote unchanged → update
  * - local unchanged, remote changed → remote-changed
  * - both changed → conflict
+ *
+ * A pre-0.1.8 record may have a local hash and remote page id but no remote
+ * hash. If the local side is unchanged, the engine can capture the remote
+ * hash and skip. If the local side changed, this still allows a one-time
+ * update so existing wikiPath notes can publish after the upgrade; after
+ * that, both hashes are stored and conflict protection is fully on.
  */
 export function decideSync(input: DecideSyncInput): SyncPlanItem {
   const base = {
@@ -35,6 +41,24 @@ export function decideSync(input: DecideSyncInput): SyncPlanItem {
   }
 
   const baseline = input.baseline;
+  if (baseline && isLegacyLocalBaseline(baseline)) {
+    const localHash = baseline.lastSyncedLocalHash;
+    if (!input.remoteExists) {
+      return {
+        ...base,
+        action: input.localHash === localHash ? "remote-changed" : "conflict",
+        reason: "remote-missing",
+      };
+    }
+    if (input.remoteHash == null) {
+      return { ...base, action: "adopt", reason: "legacy-remote-hash-unknown" };
+    }
+    if (input.localHash === localHash) {
+      return { ...base, action: "skip", reason: "legacy-baseline-capture" };
+    }
+    return { ...base, action: "update", reason: "legacy-local-changed" };
+  }
+
   if (!isReliableBaseline(baseline)) {
     if (!input.remoteExists) return { ...base, action: "create", reason: "create" };
     return { ...base, action: "adopt", reason: "adopt-existing" };
@@ -65,7 +89,27 @@ export function decideSync(input: DecideSyncInput): SyncPlanItem {
   return { ...base, action, reason };
 }
 
-function isReliableBaseline(baseline: SyncBaseline | null | undefined): baseline is SyncBaseline {
+export function isReliableBaseline(baseline: SyncBaseline | null | undefined): baseline is SyncBaseline {
   if (!baseline) return false;
   return baseline.lastSyncedLocalHash.trim() !== "" && baseline.lastSyncedRemoteHash.trim() !== "" && baseline.remotePageId.trim() !== "";
+}
+
+/** A migrated record that was synced before remote hashes were stored. */
+export function isLegacyLocalBaseline(baseline: SyncBaseline | null | undefined): boolean {
+  if (!baseline) return false;
+  return baseline.lastSyncedLocalHash.trim() !== "" && baseline.remotePageId.trim() !== "" && baseline.lastSyncedRemoteHash.trim() === "";
+}
+
+export function baselineFromRecord(
+  record: { siteId?: string; lastSyncedLocalHash: string; lastSyncedRemoteHash: string; lastSyncedAt: number; remotePageId?: string; remoteRevisionId?: string } | undefined,
+  siteId: string,
+): SyncBaseline | null {
+  if (!record || record.siteId !== siteId || !record.remotePageId) return null;
+  return {
+    lastSyncedLocalHash: record.lastSyncedLocalHash,
+    lastSyncedRemoteHash: record.lastSyncedRemoteHash,
+    lastSyncedAt: record.lastSyncedAt,
+    remotePageId: record.remotePageId,
+    ...(record.remoteRevisionId ? { remoteRevisionId: record.remoteRevisionId } : {}),
+  };
 }

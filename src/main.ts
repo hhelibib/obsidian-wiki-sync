@@ -1,5 +1,8 @@
 import { Notice, Plugin, TFile } from "obsidian";
 import { WikiHttpError, WikiJsClient, explainWikiError, isSystemApiKey } from "./api/wiki-client";
+import { parseMarkdownFrontmatter } from "./content/frontmatter";
+import { applyMappingDefaults, loadVaultMappingConfig } from "./mapping/vault";
+import { buildMappingPreview, type PreviewNoteInput, type VaultMappingPreview } from "./mapping/preview";
 import { WikiSyncSettingTab } from "./settings";
 import { syncFiles } from "./sync/engine";
 import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage } from "./token-store";
@@ -13,6 +16,7 @@ export default class WikiSyncPlugin extends Plugin {
   assets: StoredData["assets"] = {};
   syncHistory: StoredData["syncHistory"];
   lastReport: SyncReport | null = null;
+  lastMappingPreview: VaultMappingPreview | null = null;
   private syncing = false;
   private tokenWrite: Promise<void> = Promise.resolve();
   /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
@@ -35,6 +39,13 @@ export default class WikiSyncPlugin extends Plugin {
       name: "打开 Wiki.js 同步面板",
       callback: () => {
         void this.activateView();
+      },
+    });
+    this.addCommand({
+      id: "preview-mapping",
+      name: "预览 Wiki 目录映射",
+      callback: () => {
+        void this.previewMappings();
       },
     });
     this.addCommand({
@@ -168,6 +179,49 @@ export default class WikiSyncPlugin extends Plugin {
     await this.runSync([file]);
   }
 
+  /** Compute a local mapping preview without contacting Wiki.js. */
+  async previewMappings(): Promise<void> {
+    const notice = new Notice("正在计算映射预览…", 0);
+    try {
+      this.lastMappingPreview = await this.buildMappingPreview();
+      notice.hide();
+      const preview = this.lastMappingPreview;
+      const conflictCount = preview.conflicts.length;
+      new Notice(
+        conflictCount
+          ? `映射预览：${preview.items.length} 篇可发布，${conflictCount} 组路径冲突`
+          : `映射预览：${preview.items.length} 篇可发布`,
+      );
+      await this.activateView();
+      this.refreshView();
+    } catch (error) {
+      notice.hide();
+      new Notice(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async buildMappingPreview(): Promise<VaultMappingPreview> {
+    const loaded = await loadVaultMappingConfig(this.app.vault.adapter);
+    const config = applyMappingDefaults(loaded.config, {
+      siteId: this.settings.siteId,
+      locale: this.settings.locale,
+    });
+    const notes: PreviewNoteInput[] = [];
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      const cached = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      const frontmatter = cached ?? parseMarkdownFrontmatter(await this.app.vault.read(file));
+      notes.push({ localPath: file.path, frontmatter });
+    }
+    const preview = buildMappingPreview(notes, config);
+    return {
+      ...preview,
+      config,
+      configPath: loaded.path,
+      configFound: loaded.found,
+      configError: loaded.error,
+    };
+  }
+
   async activateView(): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(SYNC_VIEW_TYPE);
     if (existing.length > 0) {
@@ -207,7 +261,7 @@ export default class WikiSyncPlugin extends Plugin {
       await this.persist();
       const report = this.lastReport;
       notice.hide();
-      new Notice(`同步完成：新建 ${report.created}，更新 ${report.updated}，失败 ${report.failed}`);
+      new Notice(`同步完成：新建 ${report.created}，更新 ${report.updated}，冲突 ${report.conflicts}，远端已改 ${report.remoteChanged}，未覆盖 ${report.adopted}，失败 ${report.failed}`);
       this.refreshView();
     } catch (error) {
       notice.hide();

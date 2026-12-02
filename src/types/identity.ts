@@ -62,8 +62,8 @@ export function legacyDocumentIdentity(localPath: string, remotePath: string): D
 
 /**
  * Map legacy flat frontmatter (`wikiPath`, `wikiLocale`, `wikiTitle`,
- * `wikiDescription`, …) into the `wiki` object. Values already under `wiki`
- * win. This only returns a new object; it does not edit the note.
+ * `wikiDescription`, …) and the nested `wiki` object into one in-memory view.
+ * Values already under `wiki` win. This only returns a new object; it does not edit the note.
  */
 export function migrateLegacyFrontmatter(frontmatter: Record<string, unknown> | null | undefined): WikiNoteMeta {
   const source = frontmatter ?? {};
@@ -77,7 +77,9 @@ export function migrateLegacyFrontmatter(frontmatter: Record<string, unknown> | 
   const documentId = firstScalar(wiki.documentId);
   const version = firstScalar(wiki.version);
   const pageKey = firstScalar(wiki.pageKey);
-  const publishState = firstScalar(wiki.publishState, source.wikiPublishState) ?? publishFlag(source.wikiPublished);
+  const publishState =
+    firstScalar(wiki.publishState, wiki.status, source.wikiPublishState, source.wikiStatus) ??
+    publishFlag(source.wikiPublished);
   const tags = firstList(wiki.tags) ?? firstList(source.wikiTags) ?? firstList(source.tags);
 
   if (path) meta.path = path;
@@ -90,6 +92,11 @@ export function migrateLegacyFrontmatter(frontmatter: Record<string, unknown> | 
   if (publishState) meta.publishState = publishState;
   if (tags) meta.tags = tags;
   return meta;
+}
+
+/** Normalized explicit path from `wiki.path` or legacy `wikiPath`, or an empty string. */
+export function explicitWikiPath(frontmatter: Record<string, unknown> | null | undefined): string {
+  return normalizeWikiPath(migrateLegacyFrontmatter(frontmatter).path ?? "");
 }
 
 function publishFlag(value: unknown): string | undefined {

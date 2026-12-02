@@ -1,24 +1,43 @@
 import { normalizeWikiPath } from "../content/paths";
-import type { MappingBatch, MappingRequest, MappingRule, MappingStrategy, ResolvedPageMapping, WikiMappingConfig } from "../types";
+import type {
+  DocumentCollection,
+  MappingBatch,
+  MappingRequest,
+  MappingRule,
+  MappingSource,
+  MappingStrategy,
+  ResolvedPageMapping,
+  WikiMappingConfig,
+} from "../types";
 
 /**
- * Resolves vault notes to a site, locale, and remote path.
+ * Resolves vault notes to a site, locale, version, and remote path.
  * Two notes that land on the same site + path + locale are conflicts and
  * are left out of `items` so they are not synced.
+ *
+ * Priority: explicit wiki path, then per-page rules, then document collections,
+ * then the default strategy.
  */
 export class MappingResolver {
   constructor(private readonly config: WikiMappingConfig) {}
 
   resolve(request: MappingRequest): ResolvedPageMapping {
     const localPath = request.localPath.replace(/\\/g, "/");
-    const rule = this.config.rules.find((candidate) => globMatch(candidate.match, localPath));
-    const strategy = rule?.strategy ?? this.config.strategy;
+    const rule = this.config.rules.find((candidate) => matchesMappingRule(candidate.match, localPath));
+    const collection = rule
+      ? undefined
+      : this.config.documents.find((document) => matchesDocumentRoot(document.localRoot, localPath));
+    const strategy = rule?.strategy ?? collection?.strategy ?? this.config.strategy;
+    const explicit = Boolean(request.wikiPath?.trim());
+    const source: MappingSource = explicit ? "explicit-path" : rule ? "rule" : collection ? "collection" : "default";
     return {
       localPath: request.localPath,
-      siteId: firstText(request.siteId, rule?.siteId, this.config.siteId),
-      locale: firstText(request.locale, rule?.locale, this.config.defaultLocale),
-      remotePath: remotePathFor(strategy, request.wikiPath, localPath, rule, this.config.remotePrefix),
+      siteId: firstText(request.siteId, rule?.siteId, collection?.siteId, this.config.siteId),
+      locale: firstText(request.locale, rule?.locale, collection?.locale, this.config.defaultLocale),
+      version: firstText(request.version, rule?.version, collection?.version, this.config.defaultVersion) || "1",
+      remotePath: remotePathFor(strategy, request.wikiPath, localPath, rule, collection, this.config.remotePrefix),
       strategy,
+      source,
     };
   }
 
@@ -50,18 +69,35 @@ export class MappingResolver {
   }
 }
 
+export function matchesMappingRule(pattern: string, localPath: string): boolean {
+  return globMatch(pattern, localPath.replace(/\\/g, "/"));
+}
+
+export function matchesDocumentRoot(localRoot: string, localPath: string): boolean {
+  const root = localRoot.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const local = localPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!root) return false;
+  return local === root || local.startsWith(`${root}/`);
+}
+
 function remotePathFor(
   strategy: MappingStrategy,
   wikiPath: string | undefined,
   localPath: string,
   rule: MappingRule | undefined,
+  collection: DocumentCollection | undefined,
   configPrefix: string | undefined,
 ): string {
   const explicit = wikiPath?.trim();
   if (explicit) return normalizeWikiPath(explicit);
   if (strategy === "separate") {
-    const relative = rule ? pathUnderRule(rule.match, localPath) : localPath;
-    return withPrefix(rule?.remotePrefix ?? configPrefix, mirrorPath(relative));
+    if (rule) {
+      return withPrefix(rule.remotePrefix ?? configPrefix, mirrorPath(pathUnderRule(rule.match, localPath)));
+    }
+    if (collection) {
+      return withPrefix(collection.remoteRoot ?? configPrefix, mirrorPath(pathUnderRoot(collection.localRoot, localPath)));
+    }
+    return withPrefix(configPrefix, mirrorPath(localPath));
   }
   return mirrorPath(localPath);
 }
@@ -69,10 +105,32 @@ function remotePathFor(
 function pathUnderRule(pattern: string, localPath: string): string {
   const normalized = pattern.replace(/\\/g, "/").replace(/^\/+/, "");
   const star = normalized.indexOf("*");
-  const base = (star === -1 ? normalized : normalized.slice(0, star)).replace(/\/+$/, "");
   const local = localPath.replace(/^\/+/, "");
+  const base = (star === -1 ? parentOrSelf(normalized) : normalized.slice(0, star)).replace(/\/+$/, "");
   if (base && (local === base || local.startsWith(`${base}/`))) {
-    return local.slice(base.length).replace(/^\/+/, "") || local;
+    return local.slice(base.length).replace(/^\/+/, "") || fileName(local);
+  }
+  return local;
+}
+
+function parentOrSelf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  if (slash === -1) return path;
+  // An exact file pattern such as "special/override.md" is anchored at its folder.
+  if (path.includes(".") && !path.endsWith("/")) return path.slice(0, slash);
+  return path;
+}
+
+function fileName(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? path : path.slice(slash + 1);
+}
+
+function pathUnderRoot(localRoot: string, localPath: string): string {
+  const root = localRoot.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const local = localPath.replace(/^\/+/, "");
+  if (root && (local === root || local.startsWith(`${root}/`))) {
+    return local.slice(root.length).replace(/^\/+/, "") || local;
   }
   return local;
 }

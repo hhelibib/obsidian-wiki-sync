@@ -1,0 +1,19 @@
+schemaVersion: 1
+site: example-site
+defaultLocale: zh-CN
+strategy: hybrid
+documents:
+  - localRoot: docs/kotlin
+    remoteRoot: kotlin
+    strategy: separate
+    version: "2.0"
+    locale: zh-CN
+  - localRoot: journal
+    remoteRoot: diary
+    strategy: separate
+    locale: zh-CN
+rules:
+  - match: special/override.md
+    strategy: separate
+    remotePrefix: pinned
+    version: "9"

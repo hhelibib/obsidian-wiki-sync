@@ -6,6 +6,10 @@
   margin-top: 0;
 }
 
+.wiki-sync-view h4 {
+  margin: 16px 0 8px;
+}
+
 .wiki-sync-actions {
   display: flex;
   flex-wrap: wrap;
@@ -40,4 +44,28 @@
 
 .wiki-sync-site-select {
   max-width: 280px;
+}
+
+.wiki-sync-preview-conflicts {
+  margin: 8px 0 12px;
+}
+
+.wiki-sync-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 8px 0 16px;
+}
+
+.wiki-sync-preview-table th,
+.wiki-sync-preview-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  word-break: break-all;
+}
+
+.wiki-sync-preview-conflict td {
+  color: var(--text-error);
 }

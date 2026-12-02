@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { decideSync } from "../../src/sync/planner";
-import type { DocumentIdentity, SyncBaseline } from "../../src/types";
+import { baselineFromRecord, decideSync } from "../../src/sync/planner";
+import { buildDocumentIdentity, migrateLegacyFrontmatter, type DocumentIdentity, type SyncBaseline } from "../../src/types";
 
 const identity: DocumentIdentity = {
   documentId: "doc-1",
@@ -74,7 +74,7 @@ describe("sync decisions", () => {
     expect(item.reason).toBe("adopt-existing");
   });
 
-  it("treats an empty baseline as unreliable", () => {
+  it("treats an empty baseline without a remote page id as unreliable", () => {
     expect(
       decide({
         baseline: { ...baseline, lastSyncedRemoteHash: "", remotePageId: "" },
@@ -83,7 +83,55 @@ describe("sync decisions", () => {
     ).toBe("adopt");
   });
 
+  it("captures a remote hash when a legacy record is otherwise unchanged", () => {
+    expect(
+      decide({
+        baseline: { ...baseline, lastSyncedRemoteHash: "" },
+        remoteHash: "remote-now",
+      }),
+    ).toMatchObject({ action: "skip", reason: "legacy-baseline-capture" });
+  });
+
+  it("allows a one-time update for a legacy wikiPath record after upgrade", () => {
+    expect(
+      decide({
+        baseline: { ...baseline, lastSyncedRemoteHash: "" },
+        localHash: "local-new",
+        remoteHash: "remote-now",
+      }),
+    ).toMatchObject({ action: "update", reason: "legacy-local-changed" });
+  });
+
   it("errors when the local hash is missing", () => {
     expect(decide({ localHash: undefined }).action).toBe("error");
+  });
+
+  it("still builds a decision for a legacy wikiPath identity", () => {
+    const meta = migrateLegacyFrontmatter({ wikiPath: "Tech/Vue_Notes", wikiLocale: "zh-CN" });
+    const noteIdentity = buildDocumentIdentity(meta, "zh-CN");
+    expect(noteIdentity).toMatchObject({ documentId: "path:tech/vue-notes", version: "1", locale: "zh-CN" });
+    expect(
+      decideSync({
+        identity: noteIdentity!,
+        localPath: "notes/legacy.md",
+        remotePath: "tech/vue-notes",
+        localHash: "abc",
+        remoteExists: false,
+        remoteHash: null,
+        baseline: null,
+      }).action,
+    ).toBe("create");
+  });
+
+  it("reads a baseline from a page record only for the same site", () => {
+    const record = {
+      siteId: "site-a",
+      lastSyncedLocalHash: "L",
+      lastSyncedRemoteHash: "R",
+      lastSyncedAt: 9,
+      remotePageId: "page-1",
+    };
+    expect(baselineFromRecord(record, "site-a")?.lastSyncedRemoteHash).toBe("R");
+    expect(baselineFromRecord(record, "site-b")).toBeNull();
   });
 });

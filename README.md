@@ -1,6 +1,6 @@
 # Obsidian Wiki Sync
 
-把 Obsidian 笔记推送到自建 [Wiki.js 3](https://js.wiki/) 站点。只上传写了 `wikiPath` 的 Markdown 笔记，方向是本地到 Wiki，不会从 Wiki 拉回，也不会删除远端页面。
+把 Obsidian 笔记推送到自建 [Wiki.js 3](https://js.wiki/) 站点。只上传写了 `wikiPath` 或 `wiki.path` 的 Markdown 笔记，方向是本地到 Wiki，不会从 Wiki 拉回，也不会删除远端页面。
 
 需要 Obsidian 1.11.5 及以上。接口是 Wiki.js 3 的 REST（`/_api`），不是 2.x 的 GraphQL。
 
@@ -21,14 +21,14 @@ npm install
 npm run build
 ```
 
-当前版本 0.1.6。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+当前版本 0.1.8。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
 
 ```bash
 npm run typecheck
 npm test
 ```
 
-测试使用假的地址和占位令牌，不会访问真实的 Wiki.js。插件数据带 `schemaVersion`。没有该字段的旧同步记录（`wikiPath`、`contentHash`、`pageId`、`lastSyncTime`）会在加载时迁到新字段。同步命令仍然只推送写了 `wikiPath` 的笔记。
+测试使用假的地址和占位令牌，不会访问真实的 Wiki.js。插件数据带 `schemaVersion`。没有该字段的旧同步记录（`wikiPath`、`contentHash`、`pageId`、`lastSyncTime`）会在加载时迁到新字段。同步命令仍然只推送写了 `wikiPath` 或 `wiki.path` 的笔记。
 
 ## 配置
 
@@ -39,7 +39,7 @@ npm test
 | Wiki.js 地址 | 站点根地址，例如 `https://book.selflove.top`，不要带 `/_api` |
 | 个人访问令牌 | 在 Wiki.js 个人资料的 Access Tokens 里新建，不要用管理后台的 API Key。通过 Obsidian 的 SecretStorage 保存在本机密钥库，不写入 `data.json` |
 | 当前站点 | 从实例拉取站点列表后选择同步目标。点「刷新」重新拉取 |
-| 默认语言 | 留空则用站点主语言。笔记可用 `wikiLocale` 覆盖。Wiki.js 3 的简体中文一般是 `zh-CN`；只写 `zh` 且站点只启用了 `zh-CN` 时会自动对齐。对不上已启用语言时，同步会失败，而不会再报成功 |
+| 默认语言 | 留空则用站点主语言。笔记可用 `wiki.locale` 或 `wikiLocale` 覆盖。Wiki.js 3 的简体中文一般是 `zh-CN`；只写 `zh` 且站点只启用了 `zh-CN` 时会自动对齐。对不上已启用语言时，同步会失败，而不会再报成功 |
 | 默认发布状态 | `published` 或 `draft` |
 | 附件目录 | 图片和附件上传到这个目录，并保留 Vault 里的相对文件夹。默认 `attachments` |
 | 排队服务器渲染 | 保存后请求 Wiki.js 用官方 Markdown 管道重渲染 |
@@ -56,7 +56,26 @@ npm test
 
 ## 笔记
 
-只有 frontmatter 里写了 `wikiPath` 的笔记会被推送。路径会转成小写，空格和下划线会变成连字符，首尾斜杠会被去掉。长度不能超过 255。
+同步仍然只推送 frontmatter 里写了 `wikiPath` 或嵌套 `wiki.path` 的笔记。路径会转成小写，空格和下划线会变成连字符，首尾斜杠会被去掉。长度不能超过 255。旧字段会在读取时兼容，插件不会批量改写已有笔记。
+
+推荐的嵌套写法：
+
+```yaml
+---
+title: Vue 学习笔记
+wiki:
+  path: technology/frontend/vue
+  title: Vue 3 学习笔记
+  description: 可选摘要
+  locale: zh-CN
+  documentId: vue-notes
+  version: "1"
+  pageKey: vue-notes/1/zh-CN
+  status: published
+---
+```
+
+旧的平铺字段仍然有效：
 
 ```yaml
 ---
@@ -74,27 +93,64 @@ wikiTags:
 
 | 字段 | 作用 |
 | --- | --- |
-| `wikiPath` | Wiki 页面路径。必填，否则这篇笔记会被跳过 |
-| `wikiTitle` | 页面标题。未写时用 `title`，再退回文件名 |
-| `wikiDescription` | 摘要。未写时用 `description` |
-| `wikiLocale` | 语言，必须是站点已启用的语言代码，例如 `zh-CN`。未写时用插件默认语言；插件也留空时用站点主语言 |
-| `wikiPublishState` | `draft`、`published` 或 `scheduled` |
-| `wikiPublished` | `true` / `false`，在没写 `wikiPublishState` 时分别表示发布和草稿 |
-| `wikiTags` | 标签。未写时用 `tags`。含字母、数字、空格、`.`、`_`、`-` 以外字符的标签会被忽略，并在同步结果里提示 |
+| `wiki.path` / `wikiPath` | Wiki 页面路径。同步时必填，否则这篇笔记会被跳过 |
+| `wiki.title` / `wikiTitle` | 页面标题。未写时用 `title`，再退回文件名 |
+| `wiki.description` / `wikiDescription` | 摘要。未写时用 `description` |
+| `wiki.locale` / `wikiLocale` | 语言，必须是站点已启用的语言代码，例如 `zh-CN`。未写时用插件默认语言；插件也留空时用站点主语言 |
+| `wiki.documentId` / `wiki.version` / `wiki.pageKey` | 稳定文档身份。未写时可由路径、版本和语言推导 |
+| `wiki.status` / `wiki.publishState` / `wikiPublishState` | `draft`、`published` 或 `scheduled` |
+| `wikiPublished` | `true` / `false`，在没写发布状态时分别表示发布和草稿 |
+| `wiki.tags` / `wikiTags` | 标签。未写时用 `tags`。含字母、数字、空格、`.`、`_`、`-` 以外字符的标签会被忽略，并在同步结果里提示 |
 
-正文里的 frontmatter 不会上传。
+正文里的 frontmatter 不会上传。嵌套字段优先于同名的旧平铺字段。
+
+## 目录映射
+
+在库根目录放置 `.wiki-sync/config.yaml`，可以为整个文件夹计算 Wiki 路径、版本和语言。这份配置属于项目，可以进 Git；不要把个人令牌或同步记录写进去。
+
+```yaml
+schemaVersion: 1
+site: example-site
+defaultLocale: zh-CN
+strategy: hybrid
+documents:
+  - localRoot: docs/kotlin
+    remoteRoot: kotlin
+    strategy: separate
+    version: "2.0"
+    locale: zh-CN
+rules:
+  - match: journal/**
+    strategy: separate
+    remotePrefix: diary
+    locale: zh-CN
+```
+
+路径解析优先级：笔记里的 `wiki.path` / `wikiPath`，然后是 `rules`，然后是 `documents`，最后才用顶层 `strategy` 生成默认路径。`same` 会镜像本地路径，`separate` 会把相对路径接到 `remoteRoot` / `remotePrefix` 后面，`hybrid` 在没有显式路径时镜像本地路径。两个笔记如果落到同一站点、路径和语言，预览会标成冲突，不会当作可同步项。
+
+映射预览只在本地计算，不会访问 Wiki.js，也不会改笔记。打开方式：
+
+- 命令面板：「预览 Wiki 目录映射」
+- 同步面板里的「映射预览」按钮
+
+没有配置文件时，预览只列出写了 `wiki.path` 或 `wikiPath` 的笔记。有配置时，还会列出命中目录或规则的笔记，即使它们还没写显式路径。当前版本的同步命令仍不会自动推送这些仅由目录映射出来的笔记。
 
 ## 同步
 
 命令：
 
+- **预览 Wiki 目录映射**
 - **同步全部带 wikiPath 的笔记**
 - **同步当前笔记到 Wiki.js**
 
-同一篇笔记、同一个站点、内容没变时会跳过。切换站点后，记录按站点分开，不会拿上一站的页面 ID 去更新新站点。
+同步仍然只推送写了 `wikiPath` 或 `wiki.path` 的笔记。目录映射预览可以计算没有显式路径的笔记，但不会自动发布它们。
 
-已存在的页面按路径和语言查找后更新；找不到则新建。附件按内容哈希跳过重复上传，单文件超过 10 MB 不会上传。
+插件会分别记录本地哈希和远端哈希，不会把本地哈希当作远端基线。本地和远端都没变时跳过；仅本地变化时更新；仅远端变化或两端都改时，会标成「远端已改」或「冲突」，不会覆盖 Wiki.js 上的内容。Wiki.js 上已有同路径页面、但本地没有可靠基线时，会「未覆盖」而不是直接更新。两个笔记落到同一站点、路径和语言时，同步会全部阻止。
+
+从 0.1.7 升上来的旧记录可能还没有远端哈希。如果本地内容没变，同步会先记下远端基线并跳过；如果本地已改，会允许这一次更新并开始记录远端基线，之后就按完整的冲突保护执行。
+
+切换站点后，记录按站点分开，不会拿上一站的页面 ID 去更新新站点。附件按内容哈希跳过重复上传，单文件超过 10 MB 不会上传。
 
 `[[笔记]]` 会转成目标笔记的 Wiki 链接。目标笔记没有 `wikiPath` 时保持原样，并在结果里提示。图片和本地文件链接会先上传，再改成 Wiki 上的地址。
 
-同步面板会显示新建、更新、未变化、失败，以及因为没写 `wikiPath` 而跳过的篇数。
+同步面板会显示映射预览，以及新建、更新、未变化、冲突、远端已改、未覆盖、失败，还有因为没写路径而跳过的篇数。
