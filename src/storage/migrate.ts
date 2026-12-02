@@ -134,6 +134,9 @@ function upgradeRecord(key: string, value: unknown): { record: PageRecord; chang
   if (remotePageId) record.remotePageId = remotePageId;
   if (typeof value.remoteRevisionId === "string" && value.remoteRevisionId) record.remoteRevisionId = value.remoteRevisionId;
   if (typeof value.lastError === "string") record.lastError = value.lastError;
+  if (typeof value.observedRemoteHash === "string" && value.observedRemoteHash) {
+    record.observedRemoteHash = value.observedRemoteHash;
+  }
   return { record, changed: true };
 }
 

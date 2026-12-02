@@ -134,4 +134,66 @@ describe("sync decisions", () => {
     expect(baselineFromRecord(record, "site-a")?.lastSyncedRemoteHash).toBe("R");
     expect(baselineFromRecord(record, "site-b")).toBeNull();
   });
+
+  it("keeps an unresolved conflict from becoming a local-only update", () => {
+    expect(
+      decide({
+        previousStatus: "conflict",
+        localHash: "local-new",
+        remoteHash: "remote-new",
+        baseline: { ...baseline, lastSyncedRemoteHash: "remote-new" },
+      }),
+    ).toMatchObject({ action: "conflict", reason: "unresolved-pending" });
+  });
+
+  it("does not skip while a conflict is still unresolved, even if hashes match a polluted baseline", () => {
+    expect(
+      decide({
+        previousStatus: "conflict",
+        localHash: "local-old",
+        remoteHash: "remote-new",
+        baseline: { ...baseline, lastSyncedRemoteHash: "remote-new" },
+      }),
+    ).toMatchObject({ action: "conflict", reason: "unresolved-pending" });
+  });
+
+  it("keeps an unresolved remote-changed status from becoming a write or skip", () => {
+    expect(
+      decide({
+        previousStatus: "remote-changed",
+        localHash: "local-old",
+        remoteHash: "remote-new",
+        baseline: { ...baseline, lastSyncedRemoteHash: "remote-new" },
+      }),
+    ).toMatchObject({ action: "remote-changed", reason: "unresolved-pending" });
+  });
+
+  it("still reports both-changed when an unresolved conflict remains a genuine conflict", () => {
+    expect(
+      decide({
+        previousStatus: "conflict",
+        localHash: "local-new",
+        remoteHash: "remote-new",
+      }),
+    ).toMatchObject({ action: "conflict", reason: "both-changed" });
+  });
+
+  it("does not block an ordinary update when the previous status was synced", () => {
+    expect(decide({ previousStatus: "synced", localHash: "local-new" })).toMatchObject({
+      action: "update",
+      reason: "local-changed",
+    });
+  });
+
+  it("does not auto-create while a previous conflict is unresolved", () => {
+    expect(
+      decide({
+        previousStatus: "conflict",
+        baseline: null,
+        remoteExists: false,
+        remoteHash: null,
+        localHash: "local-new",
+      }),
+    ).toMatchObject({ action: "conflict", reason: "unresolved-pending" });
+  });
 });

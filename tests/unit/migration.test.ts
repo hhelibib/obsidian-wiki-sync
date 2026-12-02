@@ -101,4 +101,26 @@ describe("stored data migration", () => {
       status: "error",
     });
   });
+
+  it("preserves an observed remote hash when upgrading a non-current record", () => {
+    const migrated = migrateStoredData({
+      records: {
+        "notes/pending.md": {
+          localPath: "notes/pending.md",
+          wikiPath: "pending",
+          lastSyncedLocalHash: "local-old",
+          lastSyncedRemoteHash: "remote-old",
+          lastSyncedAt: 10,
+          status: "conflict",
+          observedRemoteHash: "remote-new",
+        },
+      },
+    });
+    expect(migrated.data.records["notes/pending.md"]).toMatchObject({
+      lastSyncedLocalHash: "local-old",
+      lastSyncedRemoteHash: "remote-old",
+      observedRemoteHash: "remote-new",
+      status: "conflict",
+    });
+  });
 });

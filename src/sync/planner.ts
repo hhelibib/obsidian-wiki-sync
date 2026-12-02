@@ -1,4 +1,4 @@
-import type { SyncAction, SyncBaseline, SyncPlanItem } from "../types";
+import type { PageSyncStatus, SyncAction, SyncBaseline, SyncPlanItem } from "../types";
 
 export interface DecideSyncInput {
   identity: SyncPlanItem["identity"];
@@ -9,6 +9,8 @@ export interface DecideSyncInput {
   remoteHash?: string | null;
   remoteExists: boolean;
   baseline?: SyncBaseline | null;
+  /** Unresolved conflict or remote-changed must not auto-clear into a write. */
+  previousStatus?: PageSyncStatus;
 }
 
 /**
@@ -36,6 +38,8 @@ export function decideSync(input: DecideSyncInput): SyncPlanItem {
     remoteHash: input.remoteHash ?? undefined,
   };
 
+  const finish = (plan: SyncPlanItem): SyncPlanItem => lockUnresolvedPending(input, plan);
+
   if (!input.localHash) {
     return { ...base, action: "error", reason: "missing-local-hash" };
   }
@@ -44,24 +48,24 @@ export function decideSync(input: DecideSyncInput): SyncPlanItem {
   if (baseline && isLegacyLocalBaseline(baseline)) {
     const localHash = baseline.lastSyncedLocalHash;
     if (!input.remoteExists) {
-      return {
+      return finish({
         ...base,
         action: input.localHash === localHash ? "remote-changed" : "conflict",
         reason: "remote-missing",
-      };
+      });
     }
     if (input.remoteHash == null) {
-      return { ...base, action: "adopt", reason: "legacy-remote-hash-unknown" };
+      return finish({ ...base, action: "adopt", reason: "legacy-remote-hash-unknown" });
     }
     if (input.localHash === localHash) {
-      return { ...base, action: "skip", reason: "legacy-baseline-capture" };
+      return finish({ ...base, action: "skip", reason: "legacy-baseline-capture" });
     }
-    return { ...base, action: "update", reason: "legacy-local-changed" };
+    return finish({ ...base, action: "update", reason: "legacy-local-changed" });
   }
 
   if (!isReliableBaseline(baseline)) {
-    if (!input.remoteExists) return { ...base, action: "create", reason: "create" };
-    return { ...base, action: "adopt", reason: "adopt-existing" };
+    if (!input.remoteExists) return finish({ ...base, action: "create", reason: "create" });
+    return finish({ ...base, action: "adopt", reason: "adopt-existing" });
   }
 
   const localChanged = input.localHash !== baseline.lastSyncedLocalHash;
@@ -86,8 +90,25 @@ export function decideSync(input: DecideSyncInput): SyncPlanItem {
             ? "remote-hash-unknown"
             : "remote-changed";
 
-  return { ...base, action, reason };
+  return finish({ ...base, action, reason });
 }
+
+function lockUnresolvedPending(input: DecideSyncInput, plan: SyncPlanItem): SyncPlanItem {
+  if (!isUnresolvedPending(input.previousStatus)) return plan;
+  if (plan.action === "update" || plan.action === "create" || plan.action === "skip") {
+    return {
+      ...plan,
+      action: input.previousStatus === "remote-changed" ? "remote-changed" : "conflict",
+      reason: "unresolved-pending",
+    };
+  }
+  return plan;
+}
+
+function isUnresolvedPending(status: PageSyncStatus | undefined): status is Extract<PageSyncStatus, "conflict" | "remote-changed"> {
+  return status === "conflict" || status === "remote-changed";
+}
+
 
 export function isReliableBaseline(baseline: SyncBaseline | null | undefined): baseline is SyncBaseline {
   if (!baseline) return false;

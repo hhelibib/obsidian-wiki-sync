@@ -36,6 +36,8 @@ export interface PageRecord {
   remotePageId?: string;
   lastSyncedLocalHash: string;
   lastSyncedRemoteHash: string;
+  /** Last seen remote hash while a conflict or remote change is unresolved. Not a successful baseline. */
+  observedRemoteHash?: string;
   remoteRevisionId?: string;
   lastSyncedAt: number;
   status: PageSyncStatus;

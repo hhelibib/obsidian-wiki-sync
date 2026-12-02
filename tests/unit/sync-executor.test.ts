@@ -194,4 +194,132 @@ describe("executor records and results", () => {
     });
     expect(resultActionFor(plan)).toBe("created");
   });
+
+  it("keeps the successful baseline when recording a conflict and only stores the observed remote hash", () => {
+    const previous: PageRecord = {
+      identity,
+      localPath: "a.md",
+      siteId: "site",
+      remotePath: "guides/same",
+      remotePageId: "page-1",
+      lastSyncedLocalHash: "local-old",
+      lastSyncedRemoteHash: "remote-old",
+      lastSyncedAt: 10,
+      status: "synced",
+    };
+    const record = pendingPageRecord({
+      previous,
+      localPath: "a.md",
+      siteId: "site",
+      remotePath: "guides/same",
+      remotePageId: "page-1",
+      observedRemoteHash: "remote-new",
+      status: "conflict",
+      message: "blocked",
+    });
+    expect(record.lastSyncedLocalHash).toBe("local-old");
+    expect(record.lastSyncedRemoteHash).toBe("remote-old");
+    expect(record.observedRemoteHash).toBe("remote-new");
+    expect(record.lastSyncedAt).toBe(10);
+    expect(record.status).toBe("conflict");
+  });
+
+  it("does not rewrite the successful baseline for remote-changed or adopt pending states", () => {
+    const previous: PageRecord = {
+      identity,
+      localPath: "a.md",
+      siteId: "site",
+      remotePath: "guides/same",
+      remotePageId: "page-1",
+      lastSyncedLocalHash: "local-old",
+      lastSyncedRemoteHash: "remote-old",
+      lastSyncedAt: 10,
+      status: "synced",
+    };
+    for (const status of ["remote-changed", "conflict"] as const) {
+      const record = pendingPageRecord({
+        previous,
+        localPath: "a.md",
+        siteId: "site",
+        remotePath: "guides/same",
+        observedRemoteHash: "remote-new",
+        status,
+        message: "pending",
+      });
+      expect(record.lastSyncedRemoteHash).toBe("remote-old");
+      expect(record.observedRemoteHash).toBe("remote-new");
+    }
+  });
+
+  it("keeps a second sync as a conflict when the observed remote hash was not adopted", () => {
+    const previous: PageRecord = {
+      identity,
+      localPath: "notes/example.md",
+      siteId: "site",
+      remotePath: "guides/example",
+      remotePageId: "page-1",
+      lastSyncedLocalHash: "local-old",
+      lastSyncedRemoteHash: "remote-old",
+      lastSyncedAt: 10,
+      status: "synced",
+    };
+    const pending = pendingPageRecord({
+      previous,
+      localPath: "notes/example.md",
+      siteId: "site",
+      remotePath: "guides/example",
+      remotePageId: "page-1",
+      observedRemoteHash: "remote-new",
+      status: "conflict",
+      message: "本地和远端都已修改，已阻止覆盖",
+    });
+    const again = decideSync({
+      identity,
+      localPath: "notes/example.md",
+      remotePath: "guides/example",
+      localHash: "local-new",
+      remoteHash: "remote-new",
+      remoteExists: true,
+      baseline: {
+        lastSyncedLocalHash: pending.lastSyncedLocalHash,
+        lastSyncedRemoteHash: pending.lastSyncedRemoteHash,
+        lastSyncedAt: pending.lastSyncedAt,
+        remotePageId: pending.remotePageId ?? "",
+      },
+      previousStatus: pending.status,
+    });
+    expect(again).toMatchObject({ action: "conflict", reason: "both-changed" });
+  });
+
+  it("still conflicts when a polluted lastSyncedRemoteHash already matches the current remote", () => {
+    const plan = decideSync({
+      identity,
+      localPath: "notes/example.md",
+      remotePath: "guides/example",
+      localHash: "local-new",
+      remoteHash: "remote-new",
+      remoteExists: true,
+      baseline: {
+        lastSyncedLocalHash: "local-old",
+        lastSyncedRemoteHash: "remote-new",
+        lastSyncedAt: 10,
+        remotePageId: "page-1",
+      },
+      previousStatus: "conflict",
+    });
+    expect(plan).toMatchObject({ action: "conflict", reason: "unresolved-pending" });
+    expect(plan.action).not.toBe("update");
+  });
+
+  it("explains an unresolved pending decision to the user", () => {
+    expect(
+      planMessage({
+        identity,
+        localPath: "notes/example.md",
+        remotePath: "guides/example",
+        action: "conflict",
+        reason: "unresolved-pending",
+      }),
+    ).toBe("上次冲突或远端变更尚未解决，已阻止覆盖");
+  });
 });

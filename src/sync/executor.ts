@@ -43,6 +43,8 @@ export function reasonMessage(plan: SyncPlanItem): string {
       return "无法读取远端内容哈希，未覆盖已有页面";
     case "both-changed":
       return "本地和远端都已修改，已阻止覆盖";
+    case "unresolved-pending":
+      return "上次冲突或远端变更尚未解决，已阻止覆盖";
     case "adopt-existing":
       return "Wiki.js 上已有此路径的页面，且没有可靠同步基线，未覆盖";
     case "create":

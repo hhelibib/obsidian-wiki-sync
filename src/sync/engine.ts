@@ -168,6 +168,7 @@ async function syncOne(
       remoteHash,
       remoteExists: Boolean(remote),
       baseline,
+      previousStatus: existing?.status,
     });
 
     const warnings: string[] = [];
@@ -207,7 +208,7 @@ async function syncOne(
         siteId,
         remotePath: wikiPath,
         remotePageId: remote?.id,
-        remoteHash: remoteHash ?? undefined,
+        observedRemoteHash: remoteHash ?? undefined,
         status: plan.action === "remote-changed" ? "remote-changed" : "conflict",
         message,
       });

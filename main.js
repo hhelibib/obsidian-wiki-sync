@@ -10253,19 +10253,21 @@ function captureRemoteBaseline(input) {
 }
 function pendingPageRecord(input) {
   const sameSite = input.previous?.siteId === input.siteId;
-  return {
+  const record = {
     identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
     localPath: input.localPath,
     siteId: input.siteId,
     remotePath: input.remotePath,
     remotePageId: input.remotePageId ?? (sameSite ? input.previous?.remotePageId : void 0),
     lastSyncedLocalHash: input.previous?.lastSyncedLocalHash ?? "",
-    lastSyncedRemoteHash: input.remoteHash ?? (sameSite ? input.previous?.lastSyncedRemoteHash ?? "" : ""),
+    lastSyncedRemoteHash: sameSite ? input.previous?.lastSyncedRemoteHash ?? "" : "",
     remoteRevisionId: sameSite ? input.previous?.remoteRevisionId : void 0,
     lastSyncedAt: input.previous?.lastSyncedAt ?? 0,
     status: input.status,
     lastError: input.message
   };
+  if (input.observedRemoteHash) record.observedRemoteHash = input.observedRemoteHash;
+  return record;
 }
 function errorPageRecord(input) {
   return pendingPageRecord({ ...input, status: "error" });
@@ -10295,6 +10297,8 @@ function reasonMessage(plan) {
       return "\u65E0\u6CD5\u8BFB\u53D6\u8FDC\u7AEF\u5185\u5BB9\u54C8\u5E0C\uFF0C\u672A\u8986\u76D6\u5DF2\u6709\u9875\u9762";
     case "both-changed":
       return "\u672C\u5730\u548C\u8FDC\u7AEF\u90FD\u5DF2\u4FEE\u6539\uFF0C\u5DF2\u963B\u6B62\u8986\u76D6";
+    case "unresolved-pending":
+      return "\u4E0A\u6B21\u51B2\u7A81\u6216\u8FDC\u7AEF\u53D8\u66F4\u5C1A\u672A\u89E3\u51B3\uFF0C\u5DF2\u963B\u6B62\u8986\u76D6";
     case "adopt-existing":
       return "Wiki.js \u4E0A\u5DF2\u6709\u6B64\u8DEF\u5F84\u7684\u9875\u9762\uFF0C\u4E14\u6CA1\u6709\u53EF\u9760\u540C\u6B65\u57FA\u7EBF\uFF0C\u672A\u8986\u76D6";
     case "create":
@@ -10324,6 +10328,7 @@ function decideSync(input) {
     localHash: input.localHash,
     remoteHash: input.remoteHash ?? void 0
   };
+  const finish = (plan) => lockUnresolvedPending(input, plan);
   if (!input.localHash) {
     return { ...base, action: "error", reason: "missing-local-hash" };
   }
@@ -10331,29 +10336,43 @@ function decideSync(input) {
   if (baseline && isLegacyLocalBaseline(baseline)) {
     const localHash = baseline.lastSyncedLocalHash;
     if (!input.remoteExists) {
-      return {
+      return finish({
         ...base,
         action: input.localHash === localHash ? "remote-changed" : "conflict",
         reason: "remote-missing"
-      };
+      });
     }
     if (input.remoteHash == null) {
-      return { ...base, action: "adopt", reason: "legacy-remote-hash-unknown" };
+      return finish({ ...base, action: "adopt", reason: "legacy-remote-hash-unknown" });
     }
     if (input.localHash === localHash) {
-      return { ...base, action: "skip", reason: "legacy-baseline-capture" };
+      return finish({ ...base, action: "skip", reason: "legacy-baseline-capture" });
     }
-    return { ...base, action: "update", reason: "legacy-local-changed" };
+    return finish({ ...base, action: "update", reason: "legacy-local-changed" });
   }
   if (!isReliableBaseline(baseline)) {
-    if (!input.remoteExists) return { ...base, action: "create", reason: "create" };
-    return { ...base, action: "adopt", reason: "adopt-existing" };
+    if (!input.remoteExists) return finish({ ...base, action: "create", reason: "create" });
+    return finish({ ...base, action: "adopt", reason: "adopt-existing" });
   }
   const localChanged = input.localHash !== baseline.lastSyncedLocalHash;
   const remoteChanged = !input.remoteExists || input.remoteHash == null || input.remoteHash !== baseline.lastSyncedRemoteHash;
   const action = !localChanged && !remoteChanged ? "skip" : localChanged && !remoteChanged ? "update" : !localChanged && remoteChanged ? "remote-changed" : "conflict";
   const reason = action === "skip" ? "unchanged" : action === "update" ? "local-changed" : action === "conflict" ? "both-changed" : !input.remoteExists ? "remote-missing" : input.remoteHash == null ? "remote-hash-unknown" : "remote-changed";
-  return { ...base, action, reason };
+  return finish({ ...base, action, reason });
+}
+function lockUnresolvedPending(input, plan) {
+  if (!isUnresolvedPending(input.previousStatus)) return plan;
+  if (plan.action === "update" || plan.action === "create" || plan.action === "skip") {
+    return {
+      ...plan,
+      action: input.previousStatus === "remote-changed" ? "remote-changed" : "conflict",
+      reason: "unresolved-pending"
+    };
+  }
+  return plan;
+}
+function isUnresolvedPending(status) {
+  return status === "conflict" || status === "remote-changed";
 }
 function isReliableBaseline(baseline) {
   if (!baseline) return false;
@@ -10551,7 +10570,8 @@ async function syncOne(app, client, settings, store, site, job) {
       localHash: contentHash,
       remoteHash,
       remoteExists: Boolean(remote),
-      baseline
+      baseline,
+      previousStatus: existing?.status
     });
     const warnings = [];
     if (job.remappedFrom) {
@@ -10588,7 +10608,7 @@ async function syncOne(app, client, settings, store, site, job) {
         siteId,
         remotePath: wikiPath,
         remotePageId: remote?.id,
-        remoteHash: remoteHash ?? void 0,
+        observedRemoteHash: remoteHash ?? void 0,
         status: plan.action === "remote-changed" ? "remote-changed" : "conflict",
         message
       });
@@ -10864,6 +10884,9 @@ function upgradeRecord(key, value) {
   if (remotePageId) record.remotePageId = remotePageId;
   if (typeof value.remoteRevisionId === "string" && value.remoteRevisionId) record.remoteRevisionId = value.remoteRevisionId;
   if (typeof value.lastError === "string") record.lastError = value.lastError;
+  if (typeof value.observedRemoteHash === "string" && value.observedRemoteHash) {
+    record.observedRemoteHash = value.observedRemoteHash;
+  }
   return { record, changed: true };
 }
 function isCurrentRecord(value) {
