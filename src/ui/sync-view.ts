@@ -97,6 +97,16 @@ export class SyncView extends ItemView {
       return;
     }
 
+    if (preview.items.length > 0) {
+      const plan = section.createDiv({ cls: "wiki-sync-execution-plan" });
+      plan.createEl("div", { cls: "wiki-sync-muted", text: "本次将执行" });
+      const list = plan.createEl("ul", { cls: "wiki-sync-log" });
+      for (const row of preview.items) {
+        const site = [row.siteId, row.locale, row.remotePath].filter(Boolean).join(" / ");
+        list.createEl("li", { text: `${row.localPath} → ${site}` });
+      }
+    }
+
     const table = section.createEl("table", { cls: "wiki-sync-preview-table" });
     const head = table.createEl("thead").createEl("tr");
     for (const column of ["本地路径", "Wiki 路径", "版本", "语言", "来源"]) {
@@ -104,14 +114,16 @@ export class SyncView extends ItemView {
     }
     const body = table.createEl("tbody");
     for (const row of preview.rows) {
-      const tr = body.createEl("tr", { cls: row.status === "conflict" ? "wiki-sync-preview-conflict" : undefined });
+      const alert = row.status === "conflict" || row.status === "invalid";
+      const tr = body.createEl("tr", { cls: alert ? "wiki-sync-preview-conflict" : undefined });
       tr.createEl("td", { text: row.localPath });
       tr.createEl("td", { text: row.remotePath });
       tr.createEl("td", { text: row.version || "—" });
       tr.createEl("td", { text: row.locale || "—" });
       const source = mappingSourceLabel(row.source);
+      const statusLabel = row.status === "conflict" ? "冲突" : row.status === "invalid" ? (row.message || "无效") : "";
       tr.createEl("td", {
-        text: row.status === "conflict" ? `${source} · 冲突` : source,
+        text: statusLabel ? `${source} · ${statusLabel}` : source,
       });
     }
   }
@@ -162,7 +174,7 @@ export class SyncView extends ItemView {
     if (!report) {
       root.createEl("p", {
         cls: "wiki-sync-muted",
-        text: "还没有同步。只有写了 wikiPath 或 wiki.path 的笔记会被推送。",
+        text: "还没有同步。写了 wikiPath / wiki.path 的笔记，以及命中目录映射或规则的笔记会被推送。",
       });
       return;
     }

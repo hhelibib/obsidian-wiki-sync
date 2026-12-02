@@ -45,7 +45,7 @@ import {
   type ReviewBatch,
   type SyncOperator,
 } from "./collaboration";
-import { DEFAULT_SETTINGS, SCHEMA_VERSION, VERSION_STATUSES, type StoredData, type SyncReport, type VersionStatus, type WikiSyncSettings } from "./types";
+import { DEFAULT_SETTINGS, SCHEMA_VERSION, VERSION_STATUSES, type StoredData, type SyncReport, type VersionStatus, type WikiMappingConfig, type WikiSyncSettings } from "./types";
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
 import { VERSION_VIEW_TYPE, VersionView } from "./ui/version-view";
 
@@ -307,6 +307,17 @@ export default class WikiSyncPlugin extends Plugin {
     }
   }
 
+  private async mappingConfigForSync(): Promise<{ config: WikiMappingConfig; error?: string }> {
+    const loaded = await loadVaultMappingConfig(this.app.vault.adapter);
+    return {
+      config: applyMappingDefaults(loaded.config, {
+        siteId: this.settings.siteId,
+        locale: this.settings.locale,
+      }),
+      error: loaded.error,
+    };
+  }
+
   async buildMappingPreview(): Promise<VaultMappingPreview> {
     const loaded = await loadVaultMappingConfig(this.app.vault.adapter);
     const config = applyMappingDefaults(loaded.config, {
@@ -360,11 +371,15 @@ export default class WikiSyncPlugin extends Plugin {
     this.syncing = true;
     const notice = new Notice("正在同步到 Wiki.js…", 0);
     try {
+      const mapping = await this.mappingConfigForSync();
+      if (mapping.error) {
+        new Notice(`映射配置无法使用：${mapping.error}。将只同步写了显式路径的笔记。`);
+      }
       this.lastReport = await syncFiles(this.app, this.settings, {
         records: this.records,
         assets: this.assets,
         persist: () => this.persist(),
-      }, files);
+      }, files, { mappingConfig: mapping.config });
       this.lastReport = await this.recordSyncOperator(this.lastReport);
       await this.persist();
       const report = this.lastReport;
@@ -527,11 +542,16 @@ export default class WikiSyncPlugin extends Plugin {
     this.syncing = true;
     const notice = new Notice(`正在发布 ${documentId} ${versionId}…`, 0);
     try {
+      const mapping = await this.mappingConfigForSync();
+      const pathHints: Record<string, string> = {};
+      for (const note of notes) {
+        if (note.remotePath) pathHints[note.localPath] = note.remotePath;
+      }
       const report = await syncFiles(this.app, this.settings, {
         records: this.records,
         assets: this.assets,
         persist: () => this.persist(),
-      }, files);
+      }, files, { mappingConfig: mapping.config, pathHints });
       this.lastReport = await this.recordSyncOperator(report);
       await this.persist();
       const outcome = applyVersionPublishResult(loaded.manifest, {

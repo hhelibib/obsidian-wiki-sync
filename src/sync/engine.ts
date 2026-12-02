@@ -4,22 +4,29 @@ import { WikiHttpError, WikiJsClient, type PageWrite, type WikiPage, type WikiSi
 import { publicPagePath, resolveWikiLocale } from "../content/locale";
 import { publishBlockedReason, transformMarkdown } from "../content/markdown";
 import {
-  normalizeWikiPath,
+  MAX_WIKI_PATH_LENGTH,
   readPublishState,
   readTags,
   sha256Bytes,
   sha256Text,
   truncate,
 } from "../content/paths";
+import { applyMappingDefaults } from "../mapping/vault";
 import { MAX_ASSET_BYTES, type LinkContext, resolveMarkdownLink, resolveWikiLink } from "./links";
 import { captureRemoteBaseline, errorPageRecord, pendingPageRecord, syncedPageRecord } from "../storage/records";
-import { buildDocumentIdentity, legacyDocumentIdentity, migrateLegacyFrontmatter, type WikiNoteMeta } from "../types";
+import {
+  DEFAULT_MAPPING_CONFIG,
+  migrateLegacyFrontmatter,
+  type ResolvedSyncTarget,
+  type WikiMappingConfig,
+  type WikiNoteMeta,
+} from "../types";
 import type { AssetRecord, DocumentIdentity, PageRecord, SyncItemResult, SyncReport, WikiSyncSettings } from "../types";
 import { buildSyncReport } from "../types";
-import { blockedConflictResult, planMessage } from "./executor";
+import { planMessage } from "./executor";
 import { baselineFromRecord, decideSync } from "./planner";
 import { hashRemoteSnapshot, remoteSnapshotFromPage, remoteSnapshotFromWrite } from "./remote-hash";
-import { conflictPaths } from "./targets";
+import { groupTargetsBySite, issueMessage, resolveSyncTargets } from "./resolve-targets";
 
 const FORMAT_VERSION = 2;
 
@@ -31,84 +38,134 @@ export interface SyncStore {
   persist(): Promise<void>;
 }
 
+export interface SyncFilesOptions {
+  mappingConfig?: WikiMappingConfig;
+  /** Fallback remote paths when frontmatter has no path, such as version manifest entries. */
+  pathHints?: Record<string, string>;
+}
+
 export async function syncFiles(
   app: App,
   settings: WikiSyncSettings,
   store: SyncStore,
   files: TFile[],
+  options?: SyncFilesOptions,
 ): Promise<SyncReport> {
   const startedAt = Date.now();
-  const client = new WikiJsClient(settings.baseUrl, settings.apiToken);
-  const site = await resolveSite(client, settings);
-  const siteId = site.id;
+  const config = options?.mappingConfig ?? applyMappingDefaults(DEFAULT_MAPPING_CONFIG, {
+    siteId: settings.siteId,
+    locale: settings.locale,
+  });
   const items: SyncItemResult[] = [];
-  let ignored = 0;
 
-  const jobs: Array<{
+  const notes: Array<{
     file: TFile;
     frontmatter: FrontMatterCache | undefined;
     meta: WikiNoteMeta;
-    wikiPath: string;
-    locale: string;
-    remappedFrom?: string;
   }> = [];
-
   for (const file of files) {
     const frontmatter = await readFrontmatter(app, file);
     const meta = migrateLegacyFrontmatter(frontmatter as Record<string, unknown> | undefined);
-    const wikiPath = normalizeWikiPath(meta.path ?? "");
-    if (!wikiPath) {
-      ignored += 1;
-      continue;
-    }
-    const requestedLocale = meta.locale || settings.locale.trim() || "";
-    const resolvedLocale = resolveWikiLocale(requestedLocale, site.locales);
-    jobs.push({
-      file,
-      frontmatter,
-      meta,
-      wikiPath,
-      locale: resolvedLocale.locale,
-      remappedFrom: resolvedLocale.remappedFrom,
-    });
+    notes.push({ file, frontmatter, meta });
   }
 
-  const blocked = conflictPaths(
-    jobs.map((job) => ({
-      localPath: job.file.path,
-      siteId,
-      remotePath: job.wikiPath,
-      locale: job.locale,
+  const resolved = resolveSyncTargets(
+    notes.map((note) => ({
+      localPath: note.file.path,
+      frontmatter: note.frontmatter as Record<string, unknown> | undefined,
+      pathHint: options?.pathHints?.[note.file.path],
     })),
+    config,
   );
+  const fileByPath = new Map(notes.map((note) => [note.file.path, note] as const));
+  const ignored = resolved.skippedCount;
 
-  for (const job of jobs) {
-    const duplicate = blocked.get(job.file.path);
-    if (duplicate) {
-      const result = blockedConflictResult(job.file.path, job.wikiPath, duplicate.localPaths);
-      store.records[job.file.path] = pendingPageRecord({
-        previous: store.records[job.file.path],
-        identity: identityFor(job.meta, job.file.path, job.wikiPath, job.locale),
-        localPath: job.file.path,
-        siteId,
-        remotePath: job.wikiPath,
-        status: "conflict",
-        message: result.message ?? "路径冲突",
-      });
-      await store.persist();
-      items.push(result);
+  for (const target of resolved.blocked) {
+    items.push(await recordBlockedTarget(store, target));
+  }
+
+  const client = new WikiJsClient(settings.baseUrl, settings.apiToken);
+  const sites = new Map<string, WikiSite | Error>();
+  for (const siteId of groupTargetsBySite(resolved.targets).keys()) {
+    try {
+      sites.set(siteId, await client.getSite(siteId.trim() || "current"));
+    } catch (error) {
+      sites.set(siteId, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  for (const target of resolved.targets) {
+    const note = fileByPath.get(target.localPath);
+    if (!note) continue;
+    const loaded = sites.get(target.siteId);
+    if (!loaded || loaded instanceof Error) {
+      const message = loaded instanceof Error ? loaded.message : "无法解析目标站点";
+      items.push(await recordBlockedTarget(store, {
+        ...target,
+        issue: "missing-site",
+        message,
+      }));
       continue;
     }
-    items.push(await syncOne(app, client, settings, store, site, job));
+    items.push(await syncOne(app, client, settings, store, loaded, {
+      file: note.file,
+      frontmatter: note.frontmatter,
+      meta: note.meta,
+      target,
+    }));
   }
 
   return buildSyncReport(startedAt, ignored, items);
 }
 
-async function resolveSite(client: WikiJsClient, settings: WikiSyncSettings): Promise<WikiSite> {
-  const site = await client.getSite(settings.siteId.trim() || "current");
-  if (!settings.siteId.trim()) settings.siteId = site.id;
-  return site;
+async function recordBlockedTarget(store: SyncStore, target: ResolvedSyncTarget): Promise<SyncItemResult> {
+  const message = target.message ?? (target.issue ? issueMessage(target.issue, { conflictWith: target.conflictWith, message: target.message }) : "未同步");
+  const result: SyncItemResult = {
+    localPath: target.localPath,
+    wikiPath: target.remotePath || undefined,
+    action: target.issue === "mapping-conflict" ? "conflict" : "error",
+    message,
+  };
+  if (target.issue === "mapping-conflict") {
+    store.records[target.localPath] = pendingPageRecord({
+      previous: store.records[target.localPath],
+      identity: target.identity,
+      localPath: target.localPath,
+      siteId: target.siteId,
+      remotePath: target.remotePath,
+      status: "conflict",
+      message,
+    });
+  } else {
+    store.records[target.localPath] = errorPageRecord({
+      previous: store.records[target.localPath],
+      identity: target.identity,
+      localPath: target.localPath,
+      siteId: target.siteId || "unknown",
+      remotePath: target.remotePath,
+      message,
+    });
+  }
+  await store.persist();
+  return result;
+}
+
+function withResolvedLocale(target: ResolvedSyncTarget, locale: string): ResolvedSyncTarget {
+  const previous = target.identity;
+  const autoKey = `${previous.documentId}/${previous.version}/${previous.locale}`;
+  const identity: DocumentIdentity = {
+    ...previous,
+    locale,
+    pageKey: previous.pageKey === autoKey ? `${previous.documentId}/${previous.version}/${locale}` : previous.pageKey,
+  };
+  return {
+    ...target,
+    locale,
+    identity,
+    documentId: identity.documentId,
+    version: identity.version,
+    pageKey: identity.pageKey,
+  };
 }
 
 async function syncOne(
@@ -121,16 +178,32 @@ async function syncOne(
     file: TFile;
     frontmatter: FrontMatterCache | undefined;
     meta: WikiNoteMeta;
-    wikiPath: string;
-    locale: string;
-    remappedFrom?: string;
+    target: ResolvedSyncTarget;
   },
 ): Promise<SyncItemResult> {
-  const { file, meta, wikiPath, locale } = job;
-  const siteId = site.id;
-  const identity = identityFor(meta, file.path, wikiPath, locale);
+  const { file, meta } = job;
+  let target = job.target;
+  let remappedFrom: string | undefined;
   try {
-    if (wikiPath.length > 255) {
+    const resolvedLocale = resolveWikiLocale(target.locale, site.locales);
+    if (resolvedLocale.locale !== target.locale) {
+      remappedFrom = resolvedLocale.remappedFrom ?? target.locale;
+      target = withResolvedLocale(target, resolvedLocale.locale);
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return recordBlockedTarget(store, {
+      ...target,
+      issue: "invalid-locale",
+      message,
+    });
+  }
+  const wikiPath = target.remotePath;
+  const locale = target.locale;
+  const siteId = site.id;
+  const identity = target.identity;
+  try {
+    if (wikiPath.length > MAX_WIKI_PATH_LENGTH) {
       throw new Error("wikiPath 超过 255 个字符");
     }
 
@@ -172,8 +245,8 @@ async function syncOne(
     });
 
     const warnings: string[] = [];
-    if (job.remappedFrom) {
-      warnings.push(`语言 ${job.remappedFrom} 未在站点启用，已改写成 ${locale}。网站只显示已启用的语言`);
+    if (remappedFrom) {
+      warnings.push(`语言 ${remappedFrom} 未在站点启用，已改写成 ${locale}。网站只显示已启用的语言`);
     }
     if (tags?.rejected.length) {
       warnings.push(`已忽略不符合 Wiki.js 规则的标签：${tags.rejected.join("、")}`);
@@ -301,13 +374,6 @@ async function syncOne(
     await store.persist();
     return { localPath: file.path, wikiPath, action: "error", message };
   }
-}
-
-function identityFor(meta: WikiNoteMeta, localPath: string, remotePath: string, locale: string): DocumentIdentity {
-  return (
-    buildDocumentIdentity({ ...meta, path: remotePath, locale: meta.locale || locale }, locale) ??
-    legacyDocumentIdentity(localPath, remotePath)
-  );
 }
 
 async function loadRemotePage(

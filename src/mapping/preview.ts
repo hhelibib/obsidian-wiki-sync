@@ -1,19 +1,21 @@
 import {
-  buildDocumentIdentity,
-  migrateLegacyFrontmatter,
   type MappingConflict,
-  type MappingRequest,
   type MappingSource,
   type MappingStrategy,
+  type SyncTargetIssue,
   type WikiMappingConfig,
-  type WikiNoteMeta,
 } from "../types";
-import { MappingResolver, matchesDocumentRoot, matchesMappingRule } from "./resolver";
+import {
+  isNoteInMappingScope,
+  noteToMappingRequest,
+  resolveSyncTargets,
+  type SyncNoteInput,
+} from "../sync/resolve-targets";
 
-export interface PreviewNoteInput {
-  localPath: string;
-  frontmatter?: Record<string, unknown> | null;
-}
+export type { SyncNoteInput };
+export { isNoteInMappingScope, noteToMappingRequest };
+
+export interface PreviewNoteInput extends SyncNoteInput {}
 
 export interface MappingPreviewRow {
   localPath: string;
@@ -26,15 +28,17 @@ export interface MappingPreviewRow {
   strategy: MappingStrategy;
   source: MappingSource;
   title?: string;
-  status: "mapped" | "conflict";
+  status: "mapped" | "conflict" | "invalid";
+  issue?: SyncTargetIssue;
+  message?: string;
   conflictWith?: string[];
 }
 
 export interface MappingPreviewResult {
-  /** In-scope notes that do not share a remote target with another note. */
+  /** In-scope notes that do not share a remote target with another note and have no planner issue. */
   items: MappingPreviewRow[];
   conflicts: MappingConflict[];
-  /** All in-scope rows, including conflicts, in input order. */
+  /** All in-scope rows, including conflicts and invalid targets, in input order. */
   rows: MappingPreviewRow[];
   scopedCount: number;
   skippedCount: number;
@@ -47,75 +51,38 @@ export interface VaultMappingPreview extends MappingPreviewResult {
   configError?: string;
 }
 
-export function isNoteInMappingScope(localPath: string, meta: WikiNoteMeta, config: WikiMappingConfig): boolean {
-  if (meta.path?.trim()) return true;
-  const path = localPath.replace(/\\/g, "/");
-  if (config.rules.some((rule) => matchesMappingRule(rule.match, path))) return true;
-  return config.documents.some((document) => matchesDocumentRoot(document.localRoot, path));
-}
-
-export function noteToMappingRequest(note: PreviewNoteInput): MappingRequest {
-  const meta = migrateLegacyFrontmatter(note.frontmatter);
-  const request: MappingRequest = { localPath: note.localPath };
-  if (meta.path) request.wikiPath = meta.path;
-  if (meta.locale) request.locale = meta.locale;
-  if (meta.version) request.version = meta.version;
-  return request;
-}
-
 /**
  * Compute a read-only mapping preview from notes and project config.
- * Does not contact Wiki.js and does not write files.
+ * Uses the same resolver as live sync. Does not contact Wiki.js and does not write files.
  */
 export function buildMappingPreview(notes: PreviewNoteInput[], config: WikiMappingConfig): MappingPreviewResult {
-  const scoped: PreviewNoteInput[] = [];
-  let skippedCount = 0;
-  for (const note of notes) {
-    const meta = migrateLegacyFrontmatter(note.frontmatter);
-    if (isNoteInMappingScope(note.localPath, meta, config)) scoped.push(note);
-    else skippedCount += 1;
-  }
-
-  const resolver = new MappingResolver(config);
-  const batch = resolver.resolveAll(scoped.map(noteToMappingRequest));
-  const conflictByPath = new Map<string, MappingConflict>();
-  for (const conflict of batch.conflicts) {
-    for (const localPath of conflict.localPaths) conflictByPath.set(localPath, conflict);
-  }
-
-  const rows: MappingPreviewRow[] = scoped.map((note) => {
-    const meta = migrateLegacyFrontmatter(note.frontmatter);
-    const mapping = resolver.resolve(noteToMappingRequest(note));
-    const identity = buildDocumentIdentity({
-      ...meta,
-      path: mapping.remotePath,
-      locale: mapping.locale,
-      version: meta.version || mapping.version,
-    });
-    const conflict = conflictByPath.get(note.localPath);
+  const resolved = resolveSyncTargets(notes, config);
+  const rows: MappingPreviewRow[] = resolved.rows.map((target) => {
     const row: MappingPreviewRow = {
-      localPath: note.localPath,
-      remotePath: mapping.remotePath,
-      siteId: mapping.siteId,
-      locale: mapping.locale,
-      version: identity?.version ?? mapping.version,
-      documentId: identity?.documentId ?? "",
-      pageKey: identity?.pageKey ?? "",
-      strategy: mapping.strategy,
-      source: mapping.source,
-      status: conflict ? "conflict" : "mapped",
+      localPath: target.localPath,
+      remotePath: target.remotePath,
+      siteId: target.siteId,
+      locale: target.locale,
+      version: target.version,
+      documentId: target.documentId,
+      pageKey: target.pageKey,
+      strategy: target.strategy,
+      source: target.source,
+      status: target.issue === "mapping-conflict" ? "conflict" : target.issue ? "invalid" : "mapped",
     };
-    if (meta.title) row.title = meta.title;
-    if (conflict) row.conflictWith = conflict.localPaths.filter((path) => path !== note.localPath);
+    if (target.title) row.title = target.title;
+    if (target.conflictWith) row.conflictWith = target.conflictWith;
+    if (target.issue) row.issue = target.issue;
+    if (target.message) row.message = target.message;
     return row;
   });
 
   return {
     items: rows.filter((row) => row.status === "mapped"),
-    conflicts: batch.conflicts,
+    conflicts: resolved.conflicts,
     rows,
-    scopedCount: scoped.length,
-    skippedCount,
+    scopedCount: resolved.rows.length,
+    skippedCount: resolved.skippedCount,
   };
 }
 

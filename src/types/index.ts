@@ -20,7 +20,7 @@ export type {
 } from "./mapping";
 export { DEFAULT_MAPPING_CONFIG } from "./mapping";
 
-export type { SyncAction, SyncBaseline, SyncHistoryEntry, SyncItemResult, SyncPlanItem, SyncReport, SyncResultAction } from "./sync";
+export type { ResolvedSyncTarget, SyncAction, SyncBaseline, SyncHistoryEntry, SyncItemResult, SyncPlanItem, SyncReport, SyncResultAction, SyncTargetIssue } from "./sync";
 export { buildSyncReport } from "./sync";
 
 export type { AssetRecord, PageRecord, PageSyncStatus, StoredData, WikiSyncSettings } from "./stored";

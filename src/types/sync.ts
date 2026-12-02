@@ -1,6 +1,32 @@
 import type { SyncOperator } from "./collaboration";
 
 import type { DocumentIdentity } from "./identity";
+import type { MappingSource, MappingStrategy } from "./mapping";
+
+
+/** Why a mapped note cannot be written in this run. */
+export type SyncTargetIssue = "mapping-conflict" | "missing-path" | "missing-site" | "invalid-locale" | "path-too-long";
+
+/**
+ * Unified sync target produced by the mapping resolver.
+ * Ordinary sync, the active-note command, and version publish all consume this shape.
+ */
+export interface ResolvedSyncTarget {
+  localPath: string;
+  siteId: string;
+  remotePath: string;
+  locale: string;
+  documentId: string;
+  version: string;
+  pageKey: string;
+  source: MappingSource;
+  strategy: MappingStrategy;
+  identity: DocumentIdentity;
+  title?: string;
+  issue?: SyncTargetIssue;
+  message?: string;
+  conflictWith?: string[];
+}
 
 /**
  * Hashes recorded the last time a page was known to match on both sides.

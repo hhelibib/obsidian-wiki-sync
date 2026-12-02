@@ -1,3 +1,5 @@
+export const MAX_WIKI_PATH_LENGTH = 255;
+
 const PUBLISH_STATES = ["draft", "published", "scheduled"] as const;
 export type PublishState = (typeof PUBLISH_STATES)[number];
 

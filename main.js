@@ -6961,6 +6961,7 @@ function isTransientError(error) {
 }
 
 // src/content/paths.ts
+var MAX_WIKI_PATH_LENGTH = 255;
 var PUBLISH_STATES = ["draft", "published", "scheduled"];
 function normalizeWikiPath(input) {
   return input.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").replace(/\s+/g, "-").replace(/_+/g, "-").replace(/\/{2,}/g, "/").toLowerCase();
@@ -7647,9 +7648,9 @@ function escapeRegExp(value) {
   return value.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
 }
 
-// src/mapping/preview.ts
-function isNoteInMappingScope(localPath, meta, config) {
-  if (meta.path?.trim()) return true;
+// src/sync/resolve-targets.ts
+function isNoteInMappingScope(localPath, meta, config, pathHint) {
+  if (meta.path?.trim() || pathHint?.trim()) return true;
   const path = localPath.replace(/\\/g, "/");
   if (config.rules.some((rule) => matchesMappingRule(rule.match, path))) return true;
   return config.documents.some((document2) => matchesDocumentRoot(document2.localRoot, path));
@@ -7657,17 +7658,18 @@ function isNoteInMappingScope(localPath, meta, config) {
 function noteToMappingRequest(note) {
   const meta = migrateLegacyFrontmatter(note.frontmatter);
   const request = { localPath: note.localPath };
-  if (meta.path) request.wikiPath = meta.path;
+  const path = meta.path || note.pathHint?.trim();
+  if (path) request.wikiPath = path;
   if (meta.locale) request.locale = meta.locale;
   if (meta.version) request.version = meta.version;
   return request;
 }
-function buildMappingPreview(notes, config) {
+function resolveSyncTargets(notes, config) {
   const scoped = [];
   let skippedCount = 0;
   for (const note of notes) {
     const meta = migrateLegacyFrontmatter(note.frontmatter);
-    if (isNoteInMappingScope(note.localPath, meta, config)) scoped.push(note);
+    if (isNoteInMappingScope(note.localPath, meta, config, note.pathHint)) scoped.push(note);
     else skippedCount += 1;
   }
   const resolver = new MappingResolver(config);
@@ -7676,38 +7678,109 @@ function buildMappingPreview(notes, config) {
   for (const conflict of batch.conflicts) {
     for (const localPath of conflict.localPaths) conflictByPath.set(localPath, conflict);
   }
-  const rows = scoped.map((note) => {
-    const meta = migrateLegacyFrontmatter(note.frontmatter);
-    const mapping = resolver.resolve(noteToMappingRequest(note));
-    const identity = buildDocumentIdentity({
-      ...meta,
-      path: mapping.remotePath,
-      locale: mapping.locale,
-      version: meta.version || mapping.version
-    });
-    const conflict = conflictByPath.get(note.localPath);
+  const rows = scoped.map((note) => targetFromNote(note, resolver, conflictByPath));
+  return {
+    targets: rows.filter((row) => !row.issue),
+    blocked: rows.filter((row) => Boolean(row.issue)),
+    rows,
+    conflicts: batch.conflicts,
+    skippedCount
+  };
+}
+function groupTargetsBySite(targets) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const target of targets) {
+    const group = groups.get(target.siteId);
+    if (group) group.push(target);
+    else groups.set(target.siteId, [target]);
+  }
+  return groups;
+}
+function issueMessage(issue, extras) {
+  switch (issue) {
+    case "mapping-conflict": {
+      const others = (extras?.conflictWith ?? []).join("\u3001");
+      return `\u4E0E\u5176\u4ED6\u7B14\u8BB0\u6620\u5C04\u5230\u540C\u4E00\u7AD9\u70B9\u3001\u8DEF\u5F84\u548C\u8BED\u8A00\uFF0C\u5DF2\u963B\u6B62\u540C\u6B65${others ? `\uFF1A${others}` : ""}`;
+    }
+    case "missing-path":
+      return "\u6CA1\u6709\u53EF\u7528\u7684 Wiki \u8DEF\u5F84\uFF0C\u672A\u540C\u6B65";
+    case "missing-site":
+      return "\u6CA1\u6709\u53EF\u7528\u7684\u7AD9\u70B9 ID\uFF0C\u672A\u540C\u6B65";
+    case "path-too-long":
+      return "wikiPath \u8D85\u8FC7 255 \u4E2A\u5B57\u7B26";
+    case "invalid-locale":
+      return extras?.message || "\u8BED\u8A00\u65E0\u6548\uFF0C\u672A\u540C\u6B65";
+  }
+}
+function targetFromNote(note, resolver, conflictByPath) {
+  const meta = migrateLegacyFrontmatter(note.frontmatter);
+  const mapping = resolver.resolve(noteToMappingRequest(note));
+  const identity = buildDocumentIdentity({
+    ...meta,
+    path: mapping.remotePath,
+    locale: mapping.locale,
+    version: meta.version || mapping.version
+  }, mapping.locale) ?? legacyDocumentIdentity(note.localPath, mapping.remotePath);
+  const conflict = conflictByPath.get(note.localPath);
+  const target = {
+    localPath: note.localPath,
+    siteId: mapping.siteId,
+    remotePath: mapping.remotePath,
+    locale: mapping.locale,
+    documentId: identity.documentId,
+    version: identity.version,
+    pageKey: identity.pageKey,
+    source: mapping.source,
+    strategy: mapping.strategy,
+    identity
+  };
+  if (meta.title) target.title = meta.title;
+  const issue = issueFor(target, conflict);
+  if (issue) {
+    target.issue = issue;
+    if (conflict) {
+      target.conflictWith = conflict.localPaths.filter((path) => path !== note.localPath);
+    }
+    target.message = issueMessage(issue, { conflictWith: target.conflictWith });
+  }
+  return target;
+}
+function issueFor(target, conflict) {
+  if (conflict) return "mapping-conflict";
+  if (!target.remotePath) return "missing-path";
+  if (target.remotePath.length > MAX_WIKI_PATH_LENGTH) return "path-too-long";
+  if (!target.siteId) return "missing-site";
+  return void 0;
+}
+
+// src/mapping/preview.ts
+function buildMappingPreview(notes, config) {
+  const resolved = resolveSyncTargets(notes, config);
+  const rows = resolved.rows.map((target) => {
     const row = {
-      localPath: note.localPath,
-      remotePath: mapping.remotePath,
-      siteId: mapping.siteId,
-      locale: mapping.locale,
-      version: identity?.version ?? mapping.version,
-      documentId: identity?.documentId ?? "",
-      pageKey: identity?.pageKey ?? "",
-      strategy: mapping.strategy,
-      source: mapping.source,
-      status: conflict ? "conflict" : "mapped"
+      localPath: target.localPath,
+      remotePath: target.remotePath,
+      siteId: target.siteId,
+      locale: target.locale,
+      version: target.version,
+      documentId: target.documentId,
+      pageKey: target.pageKey,
+      strategy: target.strategy,
+      source: target.source,
+      status: target.issue === "mapping-conflict" ? "conflict" : target.issue ? "invalid" : "mapped"
     };
-    if (meta.title) row.title = meta.title;
-    if (conflict) row.conflictWith = conflict.localPaths.filter((path) => path !== note.localPath);
+    if (target.title) row.title = target.title;
+    if (target.conflictWith) row.conflictWith = target.conflictWith;
+    if (target.issue) row.issue = target.issue;
+    if (target.message) row.message = target.message;
     return row;
   });
   return {
     items: rows.filter((row) => row.status === "mapped"),
-    conflicts: batch.conflicts,
+    conflicts: resolved.conflicts,
     rows,
-    scopedCount: scoped.length,
-    skippedCount
+    scopedCount: resolved.rows.length,
+    skippedCount: resolved.skippedCount
   };
 }
 function mappingSourceLabel(source) {
@@ -10309,15 +10382,6 @@ function reasonMessage(plan) {
       return plan.reason ?? "";
   }
 }
-function blockedConflictResult(localPath, remotePath, others) {
-  const othersText = others.filter((path) => path !== localPath).join("\u3001");
-  return {
-    localPath,
-    wikiPath: remotePath,
-    action: "conflict",
-    message: `\u4E0E\u5176\u4ED6\u7B14\u8BB0\u6620\u5C04\u5230\u540C\u4E00\u7AD9\u70B9\u3001\u8DEF\u5F84\u548C\u8BED\u8A00\uFF0C\u5DF2\u963B\u6B62\u540C\u6B65${othersText ? `\uFF1A${othersText}` : ""}`
-  };
-}
 
 // src/sync/planner.ts
 function decideSync(input) {
@@ -10435,107 +10499,138 @@ function normalizeTags(tags) {
   return [...tags ?? []].map((tag2) => tag2.trim()).filter(Boolean).sort();
 }
 
-// src/sync/targets.ts
-function findDuplicateTargets(targets) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const target of targets) {
-    const key = `${target.siteId}
-${target.locale}
-${target.remotePath}`;
-    const group = groups.get(key);
-    if (group) group.push(target);
-    else groups.set(key, [target]);
-  }
-  const duplicates = [];
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    duplicates.push({
-      siteId: group[0].siteId,
-      locale: group[0].locale,
-      remotePath: group[0].remotePath,
-      localPaths: group.map((item) => item.localPath)
-    });
-  }
-  return duplicates;
-}
-function conflictPaths(targets) {
-  const map2 = /* @__PURE__ */ new Map();
-  for (const duplicate of findDuplicateTargets(targets)) {
-    for (const localPath of duplicate.localPaths) map2.set(localPath, duplicate);
-  }
-  return map2;
-}
-
 // src/sync/engine.ts
 var FORMAT_VERSION = 2;
 marked.use({ gfm: true, breaks: false });
-async function syncFiles(app, settings, store, files) {
+async function syncFiles(app, settings, store, files, options2) {
   const startedAt = Date.now();
-  const client = new WikiJsClient(settings.baseUrl, settings.apiToken);
-  const site = await resolveSite(client, settings);
-  const siteId = site.id;
+  const config = options2?.mappingConfig ?? applyMappingDefaults(DEFAULT_MAPPING_CONFIG, {
+    siteId: settings.siteId,
+    locale: settings.locale
+  });
   const items = [];
-  let ignored = 0;
-  const jobs = [];
+  const notes = [];
   for (const file of files) {
     const frontmatter = await readFrontmatter(app, file);
     const meta = migrateLegacyFrontmatter(frontmatter);
-    const wikiPath = normalizeWikiPath(meta.path ?? "");
-    if (!wikiPath) {
-      ignored += 1;
-      continue;
-    }
-    const requestedLocale = meta.locale || settings.locale.trim() || "";
-    const resolvedLocale = resolveWikiLocale(requestedLocale, site.locales);
-    jobs.push({
-      file,
-      frontmatter,
-      meta,
-      wikiPath,
-      locale: resolvedLocale.locale,
-      remappedFrom: resolvedLocale.remappedFrom
-    });
+    notes.push({ file, frontmatter, meta });
   }
-  const blocked = conflictPaths(
-    jobs.map((job) => ({
-      localPath: job.file.path,
-      siteId,
-      remotePath: job.wikiPath,
-      locale: job.locale
-    }))
+  const resolved = resolveSyncTargets(
+    notes.map((note) => ({
+      localPath: note.file.path,
+      frontmatter: note.frontmatter,
+      pathHint: options2?.pathHints?.[note.file.path]
+    })),
+    config
   );
-  for (const job of jobs) {
-    const duplicate = blocked.get(job.file.path);
-    if (duplicate) {
-      const result = blockedConflictResult(job.file.path, job.wikiPath, duplicate.localPaths);
-      store.records[job.file.path] = pendingPageRecord({
-        previous: store.records[job.file.path],
-        identity: identityFor(job.meta, job.file.path, job.wikiPath, job.locale),
-        localPath: job.file.path,
-        siteId,
-        remotePath: job.wikiPath,
-        status: "conflict",
-        message: result.message ?? "\u8DEF\u5F84\u51B2\u7A81"
-      });
-      await store.persist();
-      items.push(result);
+  const fileByPath = new Map(notes.map((note) => [note.file.path, note]));
+  const ignored = resolved.skippedCount;
+  for (const target of resolved.blocked) {
+    items.push(await recordBlockedTarget(store, target));
+  }
+  const client = new WikiJsClient(settings.baseUrl, settings.apiToken);
+  const sites = /* @__PURE__ */ new Map();
+  for (const siteId of groupTargetsBySite(resolved.targets).keys()) {
+    try {
+      sites.set(siteId, await client.getSite(siteId.trim() || "current"));
+    } catch (error) {
+      sites.set(siteId, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+  for (const target of resolved.targets) {
+    const note = fileByPath.get(target.localPath);
+    if (!note) continue;
+    const loaded = sites.get(target.siteId);
+    if (!loaded || loaded instanceof Error) {
+      const message = loaded instanceof Error ? loaded.message : "\u65E0\u6CD5\u89E3\u6790\u76EE\u6807\u7AD9\u70B9";
+      items.push(await recordBlockedTarget(store, {
+        ...target,
+        issue: "missing-site",
+        message
+      }));
       continue;
     }
-    items.push(await syncOne(app, client, settings, store, site, job));
+    items.push(await syncOne(app, client, settings, store, loaded, {
+      file: note.file,
+      frontmatter: note.frontmatter,
+      meta: note.meta,
+      target
+    }));
   }
   return buildSyncReport(startedAt, ignored, items);
 }
-async function resolveSite(client, settings) {
-  const site = await client.getSite(settings.siteId.trim() || "current");
-  if (!settings.siteId.trim()) settings.siteId = site.id;
-  return site;
+async function recordBlockedTarget(store, target) {
+  const message = target.message ?? (target.issue ? issueMessage(target.issue, { conflictWith: target.conflictWith, message: target.message }) : "\u672A\u540C\u6B65");
+  const result = {
+    localPath: target.localPath,
+    wikiPath: target.remotePath || void 0,
+    action: target.issue === "mapping-conflict" ? "conflict" : "error",
+    message
+  };
+  if (target.issue === "mapping-conflict") {
+    store.records[target.localPath] = pendingPageRecord({
+      previous: store.records[target.localPath],
+      identity: target.identity,
+      localPath: target.localPath,
+      siteId: target.siteId,
+      remotePath: target.remotePath,
+      status: "conflict",
+      message
+    });
+  } else {
+    store.records[target.localPath] = errorPageRecord({
+      previous: store.records[target.localPath],
+      identity: target.identity,
+      localPath: target.localPath,
+      siteId: target.siteId || "unknown",
+      remotePath: target.remotePath,
+      message
+    });
+  }
+  await store.persist();
+  return result;
+}
+function withResolvedLocale(target, locale) {
+  const previous = target.identity;
+  const autoKey = `${previous.documentId}/${previous.version}/${previous.locale}`;
+  const identity = {
+    ...previous,
+    locale,
+    pageKey: previous.pageKey === autoKey ? `${previous.documentId}/${previous.version}/${locale}` : previous.pageKey
+  };
+  return {
+    ...target,
+    locale,
+    identity,
+    documentId: identity.documentId,
+    version: identity.version,
+    pageKey: identity.pageKey
+  };
 }
 async function syncOne(app, client, settings, store, site, job) {
-  const { file, meta, wikiPath, locale } = job;
-  const siteId = site.id;
-  const identity = identityFor(meta, file.path, wikiPath, locale);
+  const { file, meta } = job;
+  let target = job.target;
+  let remappedFrom;
   try {
-    if (wikiPath.length > 255) {
+    const resolvedLocale = resolveWikiLocale(target.locale, site.locales);
+    if (resolvedLocale.locale !== target.locale) {
+      remappedFrom = resolvedLocale.remappedFrom ?? target.locale;
+      target = withResolvedLocale(target, resolvedLocale.locale);
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return recordBlockedTarget(store, {
+      ...target,
+      issue: "invalid-locale",
+      message
+    });
+  }
+  const wikiPath = target.remotePath;
+  const locale = target.locale;
+  const siteId = site.id;
+  const identity = target.identity;
+  try {
+    if (wikiPath.length > MAX_WIKI_PATH_LENGTH) {
       throw new Error("wikiPath \u8D85\u8FC7 255 \u4E2A\u5B57\u7B26");
     }
     const source = await app.vault.read(file);
@@ -10574,8 +10669,8 @@ async function syncOne(app, client, settings, store, site, job) {
       previousStatus: existing?.status
     });
     const warnings = [];
-    if (job.remappedFrom) {
-      warnings.push(`\u8BED\u8A00 ${job.remappedFrom} \u672A\u5728\u7AD9\u70B9\u542F\u7528\uFF0C\u5DF2\u6539\u5199\u6210 ${locale}\u3002\u7F51\u7AD9\u53EA\u663E\u793A\u5DF2\u542F\u7528\u7684\u8BED\u8A00`);
+    if (remappedFrom) {
+      warnings.push(`\u8BED\u8A00 ${remappedFrom} \u672A\u5728\u7AD9\u70B9\u542F\u7528\uFF0C\u5DF2\u6539\u5199\u6210 ${locale}\u3002\u7F51\u7AD9\u53EA\u663E\u793A\u5DF2\u542F\u7528\u7684\u8BED\u8A00`);
     }
     if (tags?.rejected.length) {
       warnings.push(`\u5DF2\u5FFD\u7565\u4E0D\u7B26\u5408 Wiki.js \u89C4\u5219\u7684\u6807\u7B7E\uFF1A${tags.rejected.join("\u3001")}`);
@@ -10634,7 +10729,7 @@ async function syncOne(app, client, settings, store, site, job) {
     };
     const transformed = await transformMarkdown(
       body,
-      (target, heading2, embed) => resolveWikiLink(linkCtx, file, target, heading2, embed),
+      (target2, heading2, embed) => resolveWikiLink(linkCtx, file, target2, heading2, embed),
       (href, embed) => resolveMarkdownLink(linkCtx, file, href, embed)
     );
     warnings.push(...transformed.warnings);
@@ -10695,9 +10790,6 @@ async function syncOne(app, client, settings, store, site, job) {
     await store.persist();
     return { localPath: file.path, wikiPath, action: "error", message };
   }
-}
-function identityFor(meta, localPath, remotePath, locale) {
-  return buildDocumentIdentity({ ...meta, path: remotePath, locale: meta.locale || locale }, locale) ?? legacyDocumentIdentity(localPath, remotePath);
 }
 async function loadRemotePage(client, siteId, existing, wikiPath, locale) {
   const storedId = existing?.siteId === siteId ? existing.remotePageId : void 0;
@@ -12141,6 +12233,15 @@ var SyncView = class extends import_obsidian4.ItemView {
       });
       return;
     }
+    if (preview.items.length > 0) {
+      const plan = section.createDiv({ cls: "wiki-sync-execution-plan" });
+      plan.createEl("div", { cls: "wiki-sync-muted", text: "\u672C\u6B21\u5C06\u6267\u884C" });
+      const list2 = plan.createEl("ul", { cls: "wiki-sync-log" });
+      for (const row of preview.items) {
+        const site = [row.siteId, row.locale, row.remotePath].filter(Boolean).join(" / ");
+        list2.createEl("li", { text: `${row.localPath} \u2192 ${site}` });
+      }
+    }
     const table = section.createEl("table", { cls: "wiki-sync-preview-table" });
     const head = table.createEl("thead").createEl("tr");
     for (const column of ["\u672C\u5730\u8DEF\u5F84", "Wiki \u8DEF\u5F84", "\u7248\u672C", "\u8BED\u8A00", "\u6765\u6E90"]) {
@@ -12148,14 +12249,16 @@ var SyncView = class extends import_obsidian4.ItemView {
     }
     const body = table.createEl("tbody");
     for (const row of preview.rows) {
-      const tr = body.createEl("tr", { cls: row.status === "conflict" ? "wiki-sync-preview-conflict" : void 0 });
+      const alert = row.status === "conflict" || row.status === "invalid";
+      const tr = body.createEl("tr", { cls: alert ? "wiki-sync-preview-conflict" : void 0 });
       tr.createEl("td", { text: row.localPath });
       tr.createEl("td", { text: row.remotePath });
       tr.createEl("td", { text: row.version || "\u2014" });
       tr.createEl("td", { text: row.locale || "\u2014" });
       const source = mappingSourceLabel(row.source);
+      const statusLabel = row.status === "conflict" ? "\u51B2\u7A81" : row.status === "invalid" ? row.message || "\u65E0\u6548" : "";
       tr.createEl("td", {
-        text: row.status === "conflict" ? `${source} \xB7 \u51B2\u7A81` : source
+        text: statusLabel ? `${source} \xB7 ${statusLabel}` : source
       });
     }
   }
@@ -12201,7 +12304,7 @@ var SyncView = class extends import_obsidian4.ItemView {
     if (!report) {
       root.createEl("p", {
         cls: "wiki-sync-muted",
-        text: "\u8FD8\u6CA1\u6709\u540C\u6B65\u3002\u53EA\u6709\u5199\u4E86 wikiPath \u6216 wiki.path \u7684\u7B14\u8BB0\u4F1A\u88AB\u63A8\u9001\u3002"
+        text: "\u8FD8\u6CA1\u6709\u540C\u6B65\u3002\u5199\u4E86 wikiPath / wiki.path \u7684\u7B14\u8BB0\uFF0C\u4EE5\u53CA\u547D\u4E2D\u76EE\u5F55\u6620\u5C04\u6216\u89C4\u5219\u7684\u7B14\u8BB0\u4F1A\u88AB\u63A8\u9001\u3002"
       });
       return;
     }
@@ -12808,6 +12911,16 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       new import_obsidian7.Notice(error instanceof Error ? error.message : String(error));
     }
   }
+  async mappingConfigForSync() {
+    const loaded = await loadVaultMappingConfig(this.app.vault.adapter);
+    return {
+      config: applyMappingDefaults(loaded.config, {
+        siteId: this.settings.siteId,
+        locale: this.settings.locale
+      }),
+      error: loaded.error
+    };
+  }
   async buildMappingPreview() {
     const loaded = await loadVaultMappingConfig(this.app.vault.adapter);
     const config = applyMappingDefaults(loaded.config, {
@@ -12858,11 +12971,15 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     this.syncing = true;
     const notice = new import_obsidian7.Notice("\u6B63\u5728\u540C\u6B65\u5230 Wiki.js\u2026", 0);
     try {
+      const mapping = await this.mappingConfigForSync();
+      if (mapping.error) {
+        new import_obsidian7.Notice(`\u6620\u5C04\u914D\u7F6E\u65E0\u6CD5\u4F7F\u7528\uFF1A${mapping.error}\u3002\u5C06\u53EA\u540C\u6B65\u5199\u4E86\u663E\u5F0F\u8DEF\u5F84\u7684\u7B14\u8BB0\u3002`);
+      }
       this.lastReport = await syncFiles(this.app, this.settings, {
         records: this.records,
         assets: this.assets,
         persist: () => this.persist()
-      }, files);
+      }, files, { mappingConfig: mapping.config });
       this.lastReport = await this.recordSyncOperator(this.lastReport);
       await this.persist();
       const report = this.lastReport;
@@ -13002,11 +13119,16 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     this.syncing = true;
     const notice = new import_obsidian7.Notice(`\u6B63\u5728\u53D1\u5E03 ${documentId} ${versionId}\u2026`, 0);
     try {
+      const mapping = await this.mappingConfigForSync();
+      const pathHints = {};
+      for (const note of notes) {
+        if (note.remotePath) pathHints[note.localPath] = note.remotePath;
+      }
       const report = await syncFiles(this.app, this.settings, {
         records: this.records,
         assets: this.assets,
         persist: () => this.persist()
-      }, files);
+      }, files, { mappingConfig: mapping.config, pathHints });
       this.lastReport = await this.recordSyncOperator(report);
       await this.persist();
       const outcome = applyVersionPublishResult(loaded.manifest, {
