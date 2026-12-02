@@ -5,6 +5,7 @@ import {
   historyEntriesFromReport,
   operatorHasSecrets,
   parseOperator,
+  resolveVerifiedOperator,
   sanitizeOperator,
 } from "../../src/collaboration/operator";
 import { buildSyncReport } from "../../src/types/sync";
@@ -38,5 +39,36 @@ describe("sync operators", () => {
     const history = appendSyncHistory([{ at: 0, localPath: "old.md", action: "created" }], entries, 2);
     expect(history).toHaveLength(2);
     expect(history[1]?.localPath).toBe("docs/a.md");
+  });
+  it("does not attribute a later failed or switched whoami call to the previous user", async () => {
+    const alice = { name: "Ada", userId: "user-a" };
+    const first = await resolveVerifiedOperator(async () => alice);
+    expect(first).toEqual({ operator: alice, operatorVerified: true, operatorSource: "whoami" });
+    const withAlice = attachOperatorToReport(
+      buildSyncReport(1, 0, [{ localPath: "a.md", action: "updated" }]),
+      first,
+    );
+    expect(withAlice.operator).toEqual(alice);
+    expect(withAlice.operatorVerified).toBe(true);
+
+    const offline = await resolveVerifiedOperator(async () => {
+      throw new Error("network down");
+    });
+    expect(offline).toEqual({ operatorVerified: false, operatorSource: "none" });
+    const unverified = attachOperatorToReport(
+      buildSyncReport(2, 0, [{ localPath: "b.md", action: "updated" }]),
+      offline,
+    );
+    expect(unverified.operator).toBeUndefined();
+    expect(unverified.operatorVerified).toBe(false);
+    expect(historyEntriesFromReport(unverified).every((entry) => entry.operator === undefined)).toBe(true);
+
+    const bob = await resolveVerifiedOperator(async () => ({ name: "Bea", userId: "user-b" }));
+    const switched = attachOperatorToReport(
+      buildSyncReport(3, 0, [{ localPath: "c.md", action: "updated" }]),
+      bob,
+    );
+    expect(switched.operator).toEqual({ name: "Bea", userId: "user-b" });
+    expect(switched.operator).not.toEqual(alice);
   });
 });

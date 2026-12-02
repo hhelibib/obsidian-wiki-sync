@@ -74,6 +74,8 @@ export interface SyncItemResult {
   message?: string;
 }
 
+export type OperatorSource = "whoami" | "none";
+
 export interface SyncReport {
   startedAt: number;
   finishedAt: number;
@@ -86,7 +88,10 @@ export interface SyncReport {
   remoteChanged: number;
   adopted: number;
   items: SyncItemResult[];
+  /** Present only when this run's whoami call succeeded. */
   operator?: SyncOperator;
+  operatorVerified?: boolean;
+  operatorSource?: OperatorSource;
 }
 
 export interface SyncHistoryEntry {
@@ -95,6 +100,8 @@ export interface SyncHistoryEntry {
   action: string;
   message?: string;
   operator?: SyncOperator;
+  operatorVerified?: boolean;
+  operatorSource?: OperatorSource;
 }
 
 export function buildSyncReport(startedAt: number, ignored: number, items: SyncItemResult[]): SyncReport {

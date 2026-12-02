@@ -25,7 +25,7 @@ __export(main_exports, {
   default: () => WikiSyncPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 
 // src/api/assets-api.ts
 var AssetsApi = class {
@@ -228,19 +228,60 @@ function sanitizeOperator(value) {
   const operator = parseOperator(stripSecrets(value));
   return operator ?? void 0;
 }
-function attachOperatorToReport(report, operator) {
-  if (!operator) return report;
-  return { ...report, operator };
+async function resolveVerifiedOperator(whoami) {
+  try {
+    const operator = await whoami();
+    if (!operator?.name?.trim()) {
+      return { operatorVerified: false, operatorSource: "none" };
+    }
+    return { operator, operatorVerified: true, operatorSource: "whoami" };
+  } catch {
+    return { operatorVerified: false, operatorSource: "none" };
+  }
+}
+function attachOperatorToReport(report, operatorOrResolution) {
+  const resolution = asResolution(operatorOrResolution);
+  const next = {
+    ...report,
+    operatorVerified: resolution.operatorVerified,
+    operatorSource: resolution.operatorSource
+  };
+  if (resolution.operatorVerified && resolution.operator) {
+    next.operator = resolution.operator;
+  } else {
+    delete next.operator;
+  }
+  return next;
 }
 function historyEntriesFromReport(report, operator) {
-  const who = operator ?? report.operator;
-  return report.items.map((item) => historyEntryFromItem(item, report.finishedAt, who));
+  const verified = report.operatorVerified !== false;
+  const who = operator ?? (verified ? report.operator : void 0);
+  return report.items.map((item) => historyEntryFromItem(item, report.finishedAt, who, {
+    operatorVerified: verified && Boolean(who),
+    operatorSource: who ? report.operatorSource ?? "whoami" : "none"
+  }));
 }
-function historyEntryFromItem(item, at, operator) {
+function historyEntryFromItem(item, at, operator, meta) {
   const entry = { at, localPath: item.localPath, action: item.action };
   if (item.message) entry.message = item.message;
-  if (operator) entry.operator = operator;
+  if (operator && meta?.operatorVerified !== false) entry.operator = operator;
+  if (meta?.operatorVerified != null) entry.operatorVerified = meta.operatorVerified;
+  if (meta?.operatorSource) entry.operatorSource = meta.operatorSource;
   return entry;
+}
+function isOperatorResolution(value) {
+  return "operatorVerified" in value;
+}
+function asResolution(value) {
+  if (!value) return { operatorVerified: false, operatorSource: "none" };
+  if (isOperatorResolution(value)) {
+    return {
+      operator: value.operator,
+      operatorVerified: Boolean(value.operatorVerified && value.operator),
+      operatorSource: value.operatorSource ?? (value.operatorVerified ? "whoami" : "none")
+    };
+  }
+  return { operator: value, operatorVerified: true, operatorSource: "whoami" };
 }
 function appendSyncHistory(existing, entries, limit = 200) {
   return [...existing ?? [], ...entries].slice(-limit);
@@ -7843,7 +7884,7 @@ function renderWikiSettings(container, plugin) {
       await plugin.persist();
     })
   );
-  new import_obsidian2.Setting(container).setName("\u7248\u672C\u53D1\u5E03\u524D\u9700\u8981\u5BA1\u6838").setDesc("\u4EC5\u5F71\u54CD\u6309\u7248\u672C\u6279\u91CF\u53D1\u5E03\u3002\u666E\u901A wikiPath \u540C\u6B65\u4ECD\u7136\u53EF\u4EE5\u76F4\u63A5\u63A8\u9001\u3002\u5BA1\u6838\u901A\u8FC7\u540E\u624D\u5141\u8BB8\u53D1\u5E03\uFF1B\u4E0D\u8981\u6C42\u8D70 Git \u6216 Pull Request\u3002").addToggle(
+  new import_obsidian2.Setting(container).setName("\u7248\u672C\u53D1\u5E03\u524D\u9700\u8981\u5BA1\u6838").setDesc("\u4EC5\u5F71\u54CD\u6309\u7248\u672C\u6279\u91CF\u53D1\u5E03\u3002\u666E\u901A wikiPath \u540C\u6B65\u4ECD\u7136\u53EF\u4EE5\u76F4\u63A5\u63A8\u9001\u3002\u5BA1\u6838\u901A\u8FC7\u540E\u624D\u5141\u8BB8\u53D1\u5E03\uFF1B\u4E0D\u8981\u6C42\u8D70 Git \u6216 Pull Request\u3002\u5BA1\u6838\u6279\u6B21\u548C\u6587\u6863\u6E05\u5355\u662F\u5E93\u5185\u5171\u4EAB\u7684 .wiki-sync YAML\uFF1B\u9875\u9762\u540C\u6B65\u57FA\u7EBF\u4FDD\u5B58\u5728\u672C\u673A\u63D2\u4EF6\u6570\u636E\u4E2D\uFF0C\u4E0D\u4F1A\u968F\u5E93\u81EA\u52A8\u5171\u4EAB\u3002").addToggle(
     (toggle) => toggle.setValue(plugin.settings.requireReviewBeforeVersionPublish).onChange(async (value) => {
       plugin.settings.requireReviewBeforeVersionPublish = value;
       await plugin.persist();
@@ -8102,6 +8143,92 @@ function assignSetting(settings, key, value) {
       settings.requireReviewBeforeVersionPublish = Boolean(value);
       break;
   }
+}
+
+// src/storage/records.ts
+function syncedPageRecord(input) {
+  return {
+    identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
+    localPath: input.localPath,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId,
+    lastSyncedLocalHash: input.localHash,
+    lastSyncedRemoteHash: input.remoteHash,
+    ...input.remoteRevisionId ? { remoteRevisionId: input.remoteRevisionId } : {},
+    lastSyncedAt: input.syncedAt,
+    status: "synced"
+  };
+}
+function captureRemoteBaseline(input) {
+  return {
+    ...input.previous,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId,
+    lastSyncedRemoteHash: input.remoteHash,
+    lastSyncedAt: input.capturedAt,
+    status: "synced",
+    lastError: void 0
+  };
+}
+function pendingPageRecord(input) {
+  const sameSite = input.previous?.siteId === input.siteId;
+  const record = {
+    identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
+    localPath: input.localPath,
+    siteId: input.siteId,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId ?? (sameSite ? input.previous?.remotePageId : void 0),
+    lastSyncedLocalHash: input.previous?.lastSyncedLocalHash ?? "",
+    lastSyncedRemoteHash: sameSite ? input.previous?.lastSyncedRemoteHash ?? "" : "",
+    remoteRevisionId: sameSite ? input.previous?.remoteRevisionId : void 0,
+    lastSyncedAt: input.previous?.lastSyncedAt ?? 0,
+    status: input.status,
+    lastError: input.message
+  };
+  if (input.observedRemoteHash) record.observedRemoteHash = input.observedRemoteHash;
+  return record;
+}
+function errorPageRecord(input) {
+  return pendingPageRecord({ ...input, status: "error" });
+}
+
+// src/sync/claim.ts
+function applyClaimDecision(input) {
+  const { proposal, choice } = input;
+  if (choice === "defer") {
+    return { choice: "defer", action: "skipped", message: "\u5DF2\u6682\u4E0D\u5904\u7406\uFF0C\u672A\u6539\u5199\u672C\u5730\u7B14\u8BB0\u6216\u8FDC\u7AEF\u9875\u9762" };
+  }
+  if (choice === "accept-local") {
+    if (!input.confirmOverwriteRemote) {
+      throw new Error("\u4EE5\u672C\u5730\u4E3A\u51C6\u4F1A\u628A\u672C\u5730\u5185\u5BB9\u63A8\u9001\u5230 Wiki.js \u5E76\u8986\u76D6\u8FDC\u7AEF\u9875\u9762\uFF0C\u8BF7\u518D\u6B21\u786E\u8BA4");
+    }
+    return {
+      choice: "accept-local",
+      shouldWrite: true,
+      message: "\u5DF2\u786E\u8BA4\u4EE5\u672C\u5730\u4E3A\u51C6\uFF0C\u5C06\u628A\u672C\u5730\u5185\u5BB9\u63A8\u9001\u5230 Wiki.js"
+    };
+  }
+  if (!proposal.remotePageId || !proposal.remoteHash) {
+    throw new Error("\u65E0\u6CD5\u8BFB\u53D6\u8FDC\u7AEF\u9875\u9762\u6216\u5185\u5BB9\u54C8\u5E0C\uFF0C\u4E0D\u80FD\u4EE5\u8FDC\u7AEF\u4E3A\u51C6\u5EFA\u7ACB\u57FA\u7EBF");
+  }
+  return {
+    choice: "accept-remote",
+    record: syncedPageRecord({
+      previous: proposal.previous,
+      identity: proposal.identity,
+      localPath: proposal.localPath,
+      siteId: proposal.siteId,
+      remotePath: proposal.remotePath,
+      remotePageId: proposal.remotePageId,
+      localHash: proposal.localHash,
+      remoteHash: proposal.remoteHash,
+      syncedAt: input.at ?? Date.now()
+    }),
+    action: "skipped",
+    message: "\u5DF2\u63A5\u53D7\u8FDC\u7AEF\u9875\u9762\u5E76\u5EFA\u7ACB\u672C\u673A\u540C\u6B65\u57FA\u7EBF\uFF0C\u672A\u8986\u76D6\u672C\u5730\u7B14\u8BB0\uFF0C\u4E5F\u672A\u4ECE Wiki.js \u62C9\u53D6\u6B63\u6587"
+  };
 }
 
 // src/sync/engine.ts
@@ -10297,53 +10424,22 @@ function unique(values) {
   return result;
 }
 
-// src/storage/records.ts
-function syncedPageRecord(input) {
-  return {
-    identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
-    localPath: input.localPath,
-    siteId: input.siteId,
-    remotePath: input.remotePath,
-    remotePageId: input.remotePageId,
-    lastSyncedLocalHash: input.localHash,
-    lastSyncedRemoteHash: input.remoteHash,
-    ...input.remoteRevisionId ? { remoteRevisionId: input.remoteRevisionId } : {},
-    lastSyncedAt: input.syncedAt,
-    status: "synced"
-  };
-}
-function captureRemoteBaseline(input) {
-  return {
-    ...input.previous,
-    siteId: input.siteId,
-    remotePath: input.remotePath,
-    remotePageId: input.remotePageId,
-    lastSyncedRemoteHash: input.remoteHash,
-    lastSyncedAt: input.capturedAt,
-    status: "synced",
-    lastError: void 0
-  };
-}
-function pendingPageRecord(input) {
-  const sameSite = input.previous?.siteId === input.siteId;
-  const record = {
-    identity: input.identity ?? input.previous?.identity ?? legacyDocumentIdentity(input.localPath, input.remotePath),
-    localPath: input.localPath,
-    siteId: input.siteId,
-    remotePath: input.remotePath,
-    remotePageId: input.remotePageId ?? (sameSite ? input.previous?.remotePageId : void 0),
-    lastSyncedLocalHash: input.previous?.lastSyncedLocalHash ?? "",
-    lastSyncedRemoteHash: sameSite ? input.previous?.lastSyncedRemoteHash ?? "" : "",
-    remoteRevisionId: sameSite ? input.previous?.remoteRevisionId : void 0,
-    lastSyncedAt: input.previous?.lastSyncedAt ?? 0,
-    status: input.status,
-    lastError: input.message
-  };
-  if (input.observedRemoteHash) record.observedRemoteHash = input.observedRemoteHash;
-  return record;
-}
-function errorPageRecord(input) {
-  return pendingPageRecord({ ...input, status: "error" });
+// src/sync/content-hash.ts
+var LOCAL_HASH_FORMAT_VERSION = 2;
+async function hashLocalSyncContent(input) {
+  return sha256Text(
+    JSON.stringify({
+      version: LOCAL_HASH_FORMAT_VERSION,
+      wikiPath: input.wikiPath,
+      title: input.title,
+      description: input.description,
+      locale: input.locale,
+      publishState: input.publishState,
+      tags: input.tags,
+      body: input.body,
+      assetHashes: input.assetHashes
+    })
+  );
 }
 
 // src/sync/executor.ts
@@ -10376,6 +10472,8 @@ function reasonMessage(plan) {
       return "Wiki.js \u4E0A\u5DF2\u6709\u6B64\u8DEF\u5F84\u7684\u9875\u9762\uFF0C\u4E14\u6CA1\u6709\u53EF\u9760\u540C\u6B65\u57FA\u7EBF\uFF0C\u672A\u8986\u76D6";
     case "create":
       return "\u5C06\u65B0\u5EFA\u9875\u9762";
+    case "claimed-local":
+      return "\u5DF2\u786E\u8BA4\u4EE5\u672C\u5730\u4E3A\u51C6\uFF0C\u5C06\u63A8\u9001\u5230 Wiki.js";
     case "missing-local-hash":
       return "\u65E0\u6CD5\u8BA1\u7B97\u672C\u5730\u5185\u5BB9\u54C8\u5E0C";
     default:
@@ -10457,6 +10555,48 @@ function baselineFromRecord(record, siteId) {
   };
 }
 
+// src/sync/record-lookup.ts
+function findRecordForNote(records, input) {
+  const current = records[input.localPath];
+  if (current) return { key: input.localPath, record: current };
+  const occupied = new Set([...input.occupiedPaths ?? []].map((path) => path.replace(/\\/g, "/")));
+  occupied.add(input.localPath.replace(/\\/g, "/"));
+  let fallback;
+  for (const [key, record] of Object.entries(records)) {
+    if (occupied.has(key.replace(/\\/g, "/"))) continue;
+    if (record.siteId && record.siteId !== input.siteId) continue;
+    if (matchesMovedRecord(record, input)) {
+      return { key, record, migratedFrom: key };
+    }
+    if (!fallback && looseIdentityMatch(record, input)) {
+      fallback = { key, record, migratedFrom: key };
+    }
+  }
+  return fallback;
+}
+function relocateRecord(records, found, localPath) {
+  if (found.key === localPath) return found.record;
+  const moved = { ...found.record, localPath };
+  delete records[found.key];
+  records[localPath] = moved;
+  return moved;
+}
+function matchesMovedRecord(record, input) {
+  if (input.remotePageId && record.remotePageId && record.remotePageId === input.remotePageId) return true;
+  if (input.identity?.pageKey && record.identity?.pageKey && record.identity.pageKey === input.identity.pageKey) {
+    return true;
+  }
+  return false;
+}
+function looseIdentityMatch(record, input) {
+  if (!input.remotePath || !record.remotePath) return false;
+  if (record.remotePath !== input.remotePath) return false;
+  const recordLocale = record.identity?.locale;
+  const inputLocale = input.identity?.locale;
+  if (recordLocale && inputLocale && recordLocale !== inputLocale) return false;
+  return true;
+}
+
 // src/sync/remote-hash.ts
 function remoteSnapshotFromPage(page) {
   if (typeof page.content !== "string") return null;
@@ -10499,8 +10639,63 @@ function normalizeTags(tags) {
   return [...tags ?? []].map((tag2) => tag2.trim()).filter(Boolean).sort();
 }
 
+// src/sync/write-guard.ts
+function evaluatePreWriteRemote(input) {
+  if (input.action === "create") {
+    return input.remoteExists ? { allow: false, reason: "appeared" } : { allow: true, reason: "unchanged" };
+  }
+  if (!input.remoteExists) return { allow: false, reason: "remote-missing" };
+  if (input.latestRemoteHash == null || input.latestRemoteHash === "") {
+    return { allow: false, reason: "remote-hash-unknown" };
+  }
+  if (input.plannedRemoteHash == null || input.plannedRemoteHash === "") {
+    return { allow: false, reason: "remote-hash-unknown" };
+  }
+  if (input.latestRemoteHash !== input.plannedRemoteHash) {
+    return { allow: false, reason: "remote-changed" };
+  }
+  return { allow: true, reason: "unchanged" };
+}
+async function revalidateRemoteForWrite(input) {
+  const page = await input.loadRemote();
+  const remoteHash = page ? await input.hashRemote(page) : null;
+  const decision = evaluatePreWriteRemote({
+    action: input.action,
+    plannedRemoteHash: input.plannedRemoteHash,
+    latestRemoteHash: remoteHash,
+    remoteExists: Boolean(page)
+  });
+  return { ...decision, page, remoteHash };
+}
+function preWriteBlockMessage(reason) {
+  switch (reason) {
+    case "remote-changed":
+      return "\u89C4\u5212\u4E4B\u540E\u8FDC\u7AEF\u9875\u9762\u5DF2\u88AB\u4ED6\u4EBA\u4FEE\u6539\uFF0C\u5DF2\u4E2D\u6B62\u5199\u5165";
+    case "remote-missing":
+      return "\u89C4\u5212\u4E4B\u540E\u8FDC\u7AEF\u9875\u9762\u5DF2\u4E0D\u5B58\u5728\uFF0C\u5DF2\u4E2D\u6B62\u5199\u5165";
+    case "remote-hash-unknown":
+      return "\u5199\u5165\u524D\u65E0\u6CD5\u518D\u6B21\u786E\u8BA4\u8FDC\u7AEF\u5185\u5BB9\u54C8\u5E0C\uFF0C\u5DF2\u4E2D\u6B62\u5199\u5165";
+    case "appeared":
+      return "\u89C4\u5212\u4E4B\u540E Wiki.js \u4E0A\u5DF2\u51FA\u73B0\u6B64\u8DEF\u5F84\u7684\u9875\u9762\uFF0C\u5DF2\u4E2D\u6B62\u5199\u5165";
+    default:
+      return "";
+  }
+}
+
+// src/sync/write-lock.ts
+var tails = /* @__PURE__ */ new Map();
+function pageWriteLockKey(siteId, pageIdOrPath) {
+  return `${siteId}\0${pageIdOrPath}`;
+}
+function withPageWriteLock(siteId, pageIdOrPath, work) {
+  const key = pageWriteLockKey(siteId, pageIdOrPath);
+  const previous = tails.get(key) ?? Promise.resolve();
+  const current = previous.then(work, work);
+  tails.set(key, current.then(() => void 0, () => void 0));
+  return current;
+}
+
 // src/sync/engine.ts
-var FORMAT_VERSION = 2;
 marked.use({ gfm: true, breaks: false });
 async function syncFiles(app, settings, store, files, options2) {
   const startedAt = Date.now();
@@ -10554,7 +10749,9 @@ async function syncFiles(app, settings, store, files, options2) {
       file: note.file,
       frontmatter: note.frontmatter,
       meta: note.meta,
-      target
+      target,
+      occupiedPaths: files.map((item) => item.path),
+      claimWrite: options2?.claimWrites?.[note.file.path]
     }));
   }
   return buildSyncReport(startedAt, ignored, items);
@@ -10640,25 +10837,34 @@ async function syncOne(app, client, settings, store, site, job) {
     const tags = readTags(meta.tags);
     const publishState = readPublishState(meta.publishState, void 0, settings.publishState);
     const assetHashes = await hashReferencedAssets(app, file);
-    const contentHash = await sha256Text(
-      JSON.stringify({
-        version: FORMAT_VERSION,
-        wikiPath,
-        title,
-        description,
-        locale,
-        publishState,
-        tags: tags?.tags ?? null,
-        body,
-        assetHashes
-      })
-    );
-    const existing = store.records[file.path];
+    const warnings = [];
+    const contentHash = await hashLocalSyncContent({
+      wikiPath,
+      title,
+      description,
+      locale,
+      publishState,
+      tags: tags?.tags ?? null,
+      body,
+      assetHashes
+    });
+    const found = findRecordForNote(store.records, {
+      localPath: file.path,
+      siteId,
+      identity,
+      remotePath: wikiPath,
+      occupiedPaths: job.occupiedPaths
+    });
+    const existing = found ? relocateRecord(store.records, found, file.path) : store.records[file.path];
+    if (found?.migratedFrom) {
+      warnings.push(`\u540C\u6B65\u8BB0\u5F55\u5DF2\u4ECE ${found.migratedFrom} \u8FC1\u79FB\u5230 ${file.path}`);
+      await store.persist();
+    }
     const baseline = baselineFromRecord(existing, siteId);
     const remote = await loadRemotePage(client, siteId, existing, wikiPath, locale);
     const remoteSnapshot = remote ? remoteSnapshotFromPage(remote) : null;
     const remoteHash = remoteSnapshot ? await hashRemoteSnapshot(remoteSnapshot) : null;
-    const plan = decideSync({
+    let plan = decideSync({
       identity,
       localPath: file.path,
       remotePath: wikiPath,
@@ -10668,7 +10874,6 @@ async function syncOne(app, client, settings, store, site, job) {
       baseline,
       previousStatus: existing?.status
     });
-    const warnings = [];
     if (remappedFrom) {
       warnings.push(`\u8BED\u8A00 ${remappedFrom} \u672A\u5728\u7AD9\u70B9\u542F\u7528\uFF0C\u5DF2\u6539\u5199\u6210 ${locale}\u3002\u7F51\u7AD9\u53EA\u663E\u793A\u5DF2\u542F\u7528\u7684\u8BED\u8A00`);
     }
@@ -10694,7 +10899,13 @@ async function syncOne(app, client, settings, store, site, job) {
         message: planMessage(plan, warnings)
       };
     }
-    if (plan.action === "remote-changed" || plan.action === "conflict" || plan.action === "adopt") {
+    let action = plan.action;
+    if (job.claimWrite?.confirm && (action === "remote-changed" || action === "conflict" || action === "adopt")) {
+      action = remote ? "update" : "create";
+      plan = { ...plan, action, reason: "claimed-local" };
+      warnings.push("\u5DF2\u786E\u8BA4\u4EE5\u672C\u5730\u4E3A\u51C6\uFF0C\u5C06\u63A8\u9001\u5230 Wiki.js");
+    }
+    if (action === "remote-changed" || action === "conflict" || action === "adopt") {
       const message = planMessage(plan, warnings);
       store.records[file.path] = pendingPageRecord({
         previous: existing,
@@ -10711,7 +10922,7 @@ async function syncOne(app, client, settings, store, site, job) {
       return {
         localPath: file.path,
         wikiPath,
-        action: plan.action === "adopt" ? "adopted" : plan.action,
+        action: action === "adopt" ? "adopted" : action,
         message
       };
     }
@@ -10747,7 +10958,36 @@ async function syncOne(app, client, settings, store, site, job) {
       publishState
     };
     if (tags) page.tags = tags.tags;
-    const saved = await executeWrite(client, siteId, plan.action, remote, page, wikiPath, locale);
+    const lockId = remote?.id ?? `path:${wikiPath}:${locale}`;
+    const writeResult = await withPageWriteLock(siteId, lockId, async () => {
+      const check = await revalidateRemoteForWrite({
+        action: plan.action === "update" ? "update" : "create",
+        plannedRemoteHash: job.claimWrite?.plannedRemoteHash ?? remoteHash,
+        loadRemote: () => loadRemotePage(client, siteId, existing, wikiPath, locale),
+        hashRemote: hashLoadedPage
+      });
+      if (!check.allow) return { blocked: check };
+      const writeAction = plan.action === "update" ? "update" : "create";
+      return { saved: await executeWrite(client, siteId, writeAction, check.page ?? remote, page, wikiPath, locale) };
+    });
+    if ("blocked" in writeResult && writeResult.blocked) {
+      const check = writeResult.blocked;
+      const message = [preWriteBlockMessage(check.reason), ...warnings].filter(Boolean).join("\uFF1B");
+      store.records[file.path] = pendingPageRecord({
+        previous: existing,
+        identity,
+        localPath: file.path,
+        siteId,
+        remotePath: wikiPath,
+        remotePageId: check.page?.id ?? remote?.id,
+        observedRemoteHash: check.remoteHash ?? void 0,
+        status: "conflict",
+        message
+      });
+      await store.persist();
+      return { localPath: file.path, wikiPath, action: "conflict", message };
+    }
+    const saved = writeResult.saved;
     if (settings.queueServerRender) {
       try {
         await client.queueRender(siteId, saved.page.id);
@@ -10790,6 +11030,56 @@ async function syncOne(app, client, settings, store, site, job) {
     await store.persist();
     return { localPath: file.path, wikiPath, action: "error", message };
   }
+}
+async function hashLoadedPage(page) {
+  const snapshot = remoteSnapshotFromPage(page);
+  return snapshot ? hashRemoteSnapshot(snapshot) : null;
+}
+async function inspectClaimTarget(app, settings, store, file, target, client, site) {
+  const wikiPath = target.remotePath;
+  const locale = target.locale;
+  const siteId = site.id;
+  const source = await app.vault.read(file);
+  const body = stripFrontmatter(source, app, file);
+  const frontmatter = await readFrontmatter(app, file);
+  const meta = migrateLegacyFrontmatter(frontmatter);
+  const title = truncate(meta.title || file.basename, 255);
+  const description = truncate(meta.description || "", 255);
+  const tags = readTags(meta.tags);
+  const publishState = readPublishState(meta.publishState, void 0, settings.publishState);
+  const assetHashes = await hashReferencedAssets(app, file);
+  const localHash = await hashLocalSyncContent({
+    wikiPath,
+    title,
+    description,
+    locale,
+    publishState,
+    tags: tags?.tags ?? null,
+    body,
+    assetHashes
+  });
+  const found = findRecordForNote(store.records, {
+    localPath: file.path,
+    siteId,
+    identity: target.identity,
+    remotePath: wikiPath
+  });
+  const previous = found ? found.record : store.records[file.path];
+  const remote = await loadRemotePage(client, siteId, previous, wikiPath, locale);
+  const remoteHash = remote ? await hashLoadedPage(remote) : null;
+  const proposal = {
+    localPath: file.path,
+    siteId,
+    remotePath: remote?.path || wikiPath,
+    locale: remote?.locale || locale,
+    localHash,
+    identity: target.identity,
+    previous
+  };
+  if (remote?.id) proposal.remotePageId = remote.id;
+  if (remoteHash) proposal.remoteHash = remoteHash;
+  if (remote?.title) proposal.remoteTitle = remote.title;
+  return proposal;
 }
 async function loadRemotePage(client, siteId, existing, wikiPath, locale) {
   const storedId = existing?.siteId === siteId ? existing.remotePageId : void 0;
@@ -10859,6 +11149,92 @@ async function readFrontmatter(app, file) {
 }
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+// src/ui/claim-modal.ts
+var import_obsidian4 = require("obsidian");
+var ClaimModal = class extends import_obsidian4.Modal {
+  constructor(app, context, onChoose) {
+    super(app);
+    this.context = context;
+    this.onChoose = onChoose;
+    this.confirmLocal = false;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    const { proposal, currentOperator, lastIdentifiedOperator } = this.context;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "\u8BA4\u9886\u8FDC\u7AEF\u9875\u9762 / \u5EFA\u7ACB\u540C\u6B65\u57FA\u7EBF" });
+    contentEl.createEl("p", {
+      cls: "wiki-sync-muted",
+      text: "\u8FD9\u53EA\u4F1A\u66F4\u65B0\u672C\u673A\u540C\u6B65\u8BB0\u5F55\uFF0C\u4E0D\u4F1A\u4ECE Wiki.js \u628A\u5B8C\u6574\u7B14\u8BB0\u62C9\u56DE Obsidian\u3002\u4EE5\u8FDC\u7AEF\u4E3A\u51C6\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u7B14\u8BB0\uFF1B\u4EE5\u672C\u5730\u4E3A\u51C6\u4F1A\u628A\u672C\u5730\u5185\u5BB9\u63A8\u9001\u5230 Wiki.js\u3002"
+    });
+    const list2 = contentEl.createEl("ul", { cls: "wiki-sync-log" });
+    list2.createEl("li", { text: `\u672C\u5730\u8DEF\u5F84\uFF1A${proposal.localPath}` });
+    list2.createEl("li", { text: `\u7AD9\u70B9\uFF1A${proposal.siteId}` });
+    list2.createEl("li", { text: `\u8FDC\u7AEF\u8DEF\u5F84\uFF1A${proposal.remotePath}` });
+    list2.createEl("li", { text: `\u8BED\u8A00\uFF1A${proposal.locale || "\uFF08\u7A7A\uFF09"}` });
+    list2.createEl("li", { text: `\u8FDC\u7AEF\u9875\u9762 ID\uFF1A${proposal.remotePageId ?? "\u672A\u627E\u5230"}` });
+    list2.createEl("li", { text: `\u8FDC\u7AEF\u6807\u9898\uFF1A${proposal.remoteTitle ?? "\uFF08\u65E0\uFF09"}` });
+    list2.createEl("li", { text: `\u8FDC\u7AEF Hash\uFF1A${shortHash(proposal.remoteHash)}` });
+    list2.createEl("li", { text: `\u672C\u5730 Hash\uFF1A${shortHash(proposal.localHash)}` });
+    if (currentOperator) {
+      list2.createEl("li", { text: `\u5F53\u524D\u8BC6\u522B\u7528\u6237\uFF08whoami\uFF09\uFF1A${formatOperator(currentOperator)}` });
+    } else {
+      list2.createEl("li", { text: "\u5F53\u524D\u8BC6\u522B\u7528\u6237\uFF1A\u672C\u6B21\u672A\u80FD\u901A\u8FC7 whoami \u786E\u8BA4\uFF0C\u4E0D\u4F1A\u628A\u4E0A\u6B21\u7528\u6237\u8BB0\u4E3A\u64CD\u4F5C\u8005" });
+    }
+    if (lastIdentifiedOperator) {
+      list2.createEl("li", { text: `\u4E0A\u6B21\u8BC6\u522B\u7528\u6237\uFF08\u4EC5\u4F9B\u5C55\u793A\uFF09\uFF1A${formatOperator(lastIdentifiedOperator)}` });
+    }
+    if (!proposal.remotePageId || !proposal.remoteHash) {
+      contentEl.createEl("p", {
+        cls: "wiki-sync-error",
+        text: "\u65E0\u6CD5\u8BFB\u53D6\u8FDC\u7AEF\u9875\u9762\u6216\u5185\u5BB9\u54C8\u5E0C\uFF0C\u56E0\u6B64\u4E0D\u80FD\u9009\u62E9\u300C\u4EE5\u8FDC\u7AEF\u4E3A\u51C6\u300D\u3002"
+      });
+    }
+    new import_obsidian4.Setting(contentEl).setName("\u6211\u786E\u8BA4\u8981\u7528\u672C\u5730\u5185\u5BB9\u8986\u76D6 Wiki.js \u4E0A\u7684\u9875\u9762").setDesc("\u53EA\u6709\u52FE\u9009\u540E\uFF0C\u300C\u4EE5\u672C\u5730\u4E3A\u51C6\u300D\u624D\u4F1A\u6267\u884C\u3002\u8FD9\u662F\u4E8C\u6B21\u786E\u8BA4\u3002").addToggle((toggle) => {
+      toggle.setValue(false);
+      toggle.onChange((value) => {
+        this.confirmLocal = value;
+      });
+    });
+    const actions = contentEl.createDiv({ cls: "wiki-sync-actions" });
+    new import_obsidian4.Setting(actions).addButton((button) => {
+      button.setButtonText("\u4EE5\u8FDC\u7AEF\u4E3A\u51C6").setDisabled(!proposal.remotePageId || !proposal.remoteHash).onClick(() => {
+        void this.choose("accept-remote", false);
+      });
+    }).addButton((button) => {
+      button.setButtonText("\u4EE5\u672C\u5730\u4E3A\u51C6").onClick(() => {
+        if (!this.confirmLocal) {
+          new import_obsidian4.Notice("\u8BF7\u5148\u52FE\u9009\u4E8C\u6B21\u786E\u8BA4\uFF1A\u4EE5\u672C\u5730\u4E3A\u51C6\u4F1A\u8986\u76D6\u8FDC\u7AEF\u9875\u9762");
+          return;
+        }
+        void this.choose("accept-local", true);
+      });
+    }).addButton((button) => {
+      button.setButtonText("\u6682\u4E0D\u5904\u7406").onClick(() => {
+        void this.choose("defer", false);
+      });
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+  async choose(choice, confirmOverwriteRemote) {
+    try {
+      await this.onChoose(choice, confirmOverwriteRemote);
+      this.close();
+    } catch (error) {
+      new import_obsidian4.Notice(error instanceof Error ? error.message : String(error));
+    }
+  }
+};
+function shortHash(hash) {
+  if (!hash) return "\uFF08\u65E0\uFF09";
+  return hash.length <= 16 ? hash : `${hash.slice(0, 12)}\u2026`;
+}
+function formatOperator(operator) {
+  return [operator.name, operator.email, operator.userId].filter(Boolean).join(" \xB7 ");
 }
 
 // src/token-store.ts
@@ -12464,9 +12840,9 @@ function isRecord7(value) {
 }
 
 // src/ui/sync-view.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 var SYNC_VIEW_TYPE = "wiki-sync-view";
-var SyncView = class extends import_obsidian4.ItemView {
+var SyncView = class extends import_obsidian5.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -12495,6 +12871,7 @@ var SyncView = class extends import_obsidian4.ItemView {
     this.button(actions, "\u7248\u672C\u7BA1\u7406", () => this.plugin.activateVersionView());
     this.button(actions, "\u540C\u6B65\u5168\u90E8", () => this.plugin.syncAll());
     this.button(actions, "\u540C\u6B65\u5F53\u524D\u7B14\u8BB0", () => this.plugin.syncActive());
+    this.button(actions, "\u8BA4\u9886\u5F53\u524D\u7B14\u8BB0", () => this.plugin.claimActiveNote());
     this.renderPreview(root, this.plugin.lastMappingPreview);
     this.renderConversion(root, this.plugin.lastConversionPreview);
     this.renderReport(root, this.plugin.lastReport);
@@ -12607,10 +12984,16 @@ var SyncView = class extends import_obsidian4.ItemView {
   }
   renderReport(root, report) {
     root.createEl("h4", { text: "\u540C\u6B65\u7ED3\u679C" });
+    if (this.plugin.lastOperator) {
+      root.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: `\u4E0A\u6B21\u8BC6\u522B\u7528\u6237\uFF08\u4EC5\u4F9B\u5C55\u793A\uFF0C\u4E0D\u4F1A\u5F53\u4F5C\u672C\u6B21\u5BA1\u8BA1\u8EAB\u4EFD\uFF09\uFF1A${this.plugin.lastOperator.name}`
+      });
+    }
     if (!report) {
       root.createEl("p", {
         cls: "wiki-sync-muted",
-        text: "\u8FD8\u6CA1\u6709\u540C\u6B65\u3002\u5199\u4E86 wikiPath / wiki.path \u7684\u7B14\u8BB0\uFF0C\u4EE5\u53CA\u547D\u4E2D\u76EE\u5F55\u6620\u5C04\u6216\u89C4\u5219\u7684\u7B14\u8BB0\u4F1A\u88AB\u63A8\u9001\u3002"
+        text: "\u8FD8\u6CA1\u6709\u540C\u6B65\u3002\u5199\u4E86 wikiPath / wiki.path \u7684\u7B14\u8BB0\uFF0C\u4EE5\u53CA\u547D\u4E2D\u76EE\u5F55\u6620\u5C04\u6216\u89C4\u5219\u7684\u7B14\u8BB0\u4F1A\u88AB\u63A8\u9001\u3002\u82E5\u56E0\u65E0\u57FA\u7EBF\u88AB adopt \u62E6\u4F4F\uFF0C\u53EF\u7528\u300C\u8BA4\u9886\u5F53\u524D\u7B14\u8BB0\u300D\u5EFA\u7ACB\u672C\u673A\u57FA\u7EBF\u3002"
       });
       return;
     }
@@ -12618,9 +13001,10 @@ var SyncView = class extends import_obsidian4.ItemView {
     summary.createEl("div", {
       text: `\u65B0\u5EFA ${report.created}\uFF0C\u66F4\u65B0 ${report.updated}\uFF0C\u672A\u53D8\u5316 ${report.skipped}\uFF0C\u51B2\u7A81 ${report.conflicts}\uFF0C\u8FDC\u7AEF\u5DF2\u6539 ${report.remoteChanged}\uFF0C\u672A\u8986\u76D6 ${report.adopted}\uFF0C\u5931\u8D25 ${report.failed}`
     });
+    const operatorLine = report.operatorVerified && report.operator ? ` \xB7 \u64CD\u4F5C\u8005 ${report.operator.name}\uFF08whoami \u5DF2\u786E\u8BA4\uFF09` : " \xB7 \u672C\u6B21\u672A\u80FD\u786E\u8BA4\u64CD\u4F5C\u8005\uFF0C\u672A\u6CBF\u7528\u4E0A\u6B21\u8BC6\u522B\u7528\u6237";
     summary.createEl("div", {
       cls: "wiki-sync-muted",
-      text: `\u672A\u8BBE\u7F6E\u8DEF\u5F84\u800C\u8DF3\u8FC7 ${report.ignored} \u7BC7 \xB7 ${new Date(report.finishedAt).toLocaleString()}${report.operator ? ` \xB7 \u64CD\u4F5C\u8005 ${report.operator.name}` : ""}`
+      text: `\u672A\u8BBE\u7F6E\u8DEF\u5F84\u800C\u8DF3\u8FC7 ${report.ignored} \u7BC7 \xB7 ${new Date(report.finishedAt).toLocaleString()}${operatorLine}`
     });
     const list2 = root.createEl("ul", { cls: "wiki-sync-log" });
     for (const item of report.items) {
@@ -12632,7 +13016,7 @@ var SyncView = class extends import_obsidian4.ItemView {
     }
   }
   button(parent, text, onClick) {
-    new import_obsidian4.ButtonComponent(parent).setButtonText(text).onClick(onClick);
+    new import_obsidian5.ButtonComponent(parent).setButtonText(text).onClick(onClick);
   }
 };
 function isAlert(action) {
@@ -12668,11 +13052,11 @@ function label(action) {
 }
 
 // src/ui/version-view.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 
 // src/ui/form-modal.ts
-var import_obsidian5 = require("obsidian");
-var FormModal = class extends import_obsidian5.Modal {
+var import_obsidian6 = require("obsidian");
+var FormModal = class extends import_obsidian6.Modal {
   constructor(app, titleText, fields, onSubmit) {
     super(app);
     this.titleText = titleText;
@@ -12687,7 +13071,7 @@ var FormModal = class extends import_obsidian5.Modal {
     contentEl.empty();
     contentEl.createEl("h3", { text: this.titleText });
     for (const field of this.fields) {
-      const setting = new import_obsidian5.Setting(contentEl).setName(field.label);
+      const setting = new import_obsidian6.Setting(contentEl).setName(field.label);
       if (field.type === "toggle") {
         setting.addToggle((toggle) => {
           toggle.setValue(Boolean(this.values[field.key]));
@@ -12705,12 +13089,12 @@ var FormModal = class extends import_obsidian5.Modal {
         });
       }
     }
-    new import_obsidian5.Setting(contentEl).addButton((button) => {
+    new import_obsidian6.Setting(contentEl).addButton((button) => {
       button.setButtonText("\u53D6\u6D88").onClick(() => this.close());
     }).addButton((button) => {
       button.setCta().setButtonText("\u786E\u5B9A").onClick(() => {
         void Promise.resolve(this.onSubmit(this.values)).then(() => this.close()).catch((error) => {
-          new import_obsidian5.Notice(error instanceof Error ? error.message : String(error));
+          new import_obsidian6.Notice(error instanceof Error ? error.message : String(error));
         });
       });
     });
@@ -12729,7 +13113,7 @@ var STATUS_LABEL = {
   deprecated: "\u5F03\u7528",
   archived: "\u5F52\u6863"
 };
-var VersionView = class extends import_obsidian6.ItemView {
+var VersionView = class extends import_obsidian7.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -12956,9 +13340,9 @@ var VersionView = class extends import_obsidian6.ItemView {
     }).open();
   }
   button(parent, text, onClick) {
-    new import_obsidian6.ButtonComponent(parent).setButtonText(text).onClick(() => {
+    new import_obsidian7.ButtonComponent(parent).setButtonText(text).onClick(() => {
       void Promise.resolve(onClick()).catch((error) => {
-        new import_obsidian6.Notice(error instanceof Error ? error.message : String(error));
+        new import_obsidian7.Notice(error instanceof Error ? error.message : String(error));
       });
     });
   }
@@ -12994,7 +13378,7 @@ function reviewLabel(status) {
 }
 
 // src/main.ts
-var WikiSyncPlugin = class extends import_obsidian7.Plugin {
+var WikiSyncPlugin = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULT_SETTINGS };
@@ -13018,7 +13402,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       this.addSettingTab(new WikiSyncSettingTab(this.app, this));
     } catch (error) {
       console.error("Wiki Sync failed to register settings", error);
-      new import_obsidian7.Notice(`Wiki Sync \u8BBE\u7F6E\u9875\u6CE8\u518C\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`, 0);
+      new import_obsidian8.Notice(`Wiki Sync \u8BBE\u7F6E\u9875\u6CE8\u518C\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`, 0);
     }
     this.registerView(SYNC_VIEW_TYPE, (leaf) => new SyncView(leaf, this));
     this.registerView(VERSION_VIEW_TYPE, (leaf) => new VersionView(leaf, this));
@@ -13067,6 +13451,13 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
         void this.syncActive();
       }
     });
+    this.addCommand({
+      id: "claim-active",
+      name: "\u8BA4\u9886\u5F53\u524D\u7B14\u8BB0\u7684\u8FDC\u7AEF\u9875\u9762",
+      callback: () => {
+        void this.claimActiveNote();
+      }
+    });
   }
   async loadStoredData() {
     const migrated = migrateStoredData(await this.loadData());
@@ -13082,7 +13473,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       this.tokenIsSecret = true;
     } catch (error) {
       console.error("Wiki Sync could not access secret storage");
-      new import_obsidian7.Notice(error instanceof Error ? error.message : "\u65E0\u6CD5\u8BFB\u53D6\u5BC6\u94A5\u5B58\u50A8");
+      new import_obsidian8.Notice(error instanceof Error ? error.message : "\u65E0\u6CD5\u8BFB\u53D6\u5BC6\u94A5\u5B58\u50A8");
       this.tokenIsSecret = false;
       this.settings = settings;
       return;
@@ -13170,28 +13561,28 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
   async syncActive() {
     const file = this.app.workspace.getActiveFile();
     if (!file || file.extension !== "md") {
-      new import_obsidian7.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
+      new import_obsidian8.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
       return;
     }
     await this.runSync([file]);
   }
   /** Compute a local Markdown conversion preview without uploading or contacting Wiki.js. */
   async previewConversion() {
-    const notice = new import_obsidian7.Notice("\u6B63\u5728\u9884\u89C8 Markdown \u8F6C\u6362\u2026", 0);
+    const notice = new import_obsidian8.Notice("\u6B63\u5728\u9884\u89C8 Markdown \u8F6C\u6362\u2026", 0);
     try {
       this.lastConversionPreview = await this.buildConversionPreview();
       notice.hide();
       const items = this.lastConversionPreview.items;
       const blocked = items.filter((item) => item.errors.length).length;
       const warn2 = items.reduce((sum, item) => sum + item.warnings.length, 0);
-      new import_obsidian7.Notice(
+      new import_obsidian8.Notice(
         blocked ? `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\uFF0C\u5176\u4E2D ${blocked} \u7BC7\u5B58\u5728\u4F1A\u963B\u6B62\u53D1\u5E03\u7684\u9644\u4EF6\u95EE\u9898\u3002` : warn2 ? `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\uFF0C\u5171 ${warn2} \u6761\u63D0\u793A\u3002` : `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\u7684\u8F6C\u6362\u7ED3\u679C\u3002`
       );
       await this.activateView();
       this.refreshView();
     } catch (error) {
       notice.hide();
-      new import_obsidian7.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian8.Notice(error instanceof Error ? error.message : String(error));
     }
   }
   async buildConversionPreview() {
@@ -13219,20 +13610,20 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
   }
   /** Compute a local mapping preview without contacting Wiki.js. */
   async previewMappings() {
-    const notice = new import_obsidian7.Notice("\u6B63\u5728\u8BA1\u7B97\u6620\u5C04\u9884\u89C8\u2026", 0);
+    const notice = new import_obsidian8.Notice("\u6B63\u5728\u8BA1\u7B97\u6620\u5C04\u9884\u89C8\u2026", 0);
     try {
       this.lastMappingPreview = await this.buildMappingPreview();
       notice.hide();
       const preview = this.lastMappingPreview;
       const conflictCount = preview.conflicts.length;
-      new import_obsidian7.Notice(
+      new import_obsidian8.Notice(
         conflictCount ? `\u6620\u5C04\u9884\u89C8\uFF1A${preview.items.length} \u7BC7\u53EF\u53D1\u5E03\uFF0C${conflictCount} \u7EC4\u8DEF\u5F84\u51B2\u7A81` : `\u6620\u5C04\u9884\u89C8\uFF1A${preview.items.length} \u7BC7\u53EF\u53D1\u5E03`
       );
       await this.activateView();
       this.refreshView();
     } catch (error) {
       notice.hide();
-      new import_obsidian7.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian8.Notice(error instanceof Error ? error.message : String(error));
     }
   }
   async mappingConfigForSync() {
@@ -13275,7 +13666,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     }
     const leaf = this.app.workspace.getRightLeaf(false);
     if (!leaf) {
-      new import_obsidian7.Notice("\u65E0\u6CD5\u6253\u5F00\u540C\u6B65\u9762\u677F");
+      new import_obsidian8.Notice("\u65E0\u6CD5\u6253\u5F00\u540C\u6B65\u9762\u677F");
       return;
     }
     await leaf.setViewState({ type: SYNC_VIEW_TYPE, active: true });
@@ -13283,21 +13674,21 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
   }
   async runSync(files) {
     if (this.syncing) {
-      new import_obsidian7.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
+      new import_obsidian8.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
       return;
     }
     try {
       this.assertConfigured();
     } catch (error) {
-      new import_obsidian7.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian8.Notice(error instanceof Error ? error.message : String(error));
       return;
     }
     this.syncing = true;
-    const notice = new import_obsidian7.Notice("\u6B63\u5728\u540C\u6B65\u5230 Wiki.js\u2026", 0);
+    const notice = new import_obsidian8.Notice("\u6B63\u5728\u540C\u6B65\u5230 Wiki.js\u2026", 0);
     try {
       const mapping = await this.mappingConfigForSync();
       if (mapping.error) {
-        new import_obsidian7.Notice(`\u6620\u5C04\u914D\u7F6E\u65E0\u6CD5\u4F7F\u7528\uFF1A${mapping.error}\u3002\u5C06\u53EA\u540C\u6B65\u5199\u4E86\u663E\u5F0F\u8DEF\u5F84\u7684\u7B14\u8BB0\u3002`);
+        new import_obsidian8.Notice(`\u6620\u5C04\u914D\u7F6E\u65E0\u6CD5\u4F7F\u7528\uFF1A${mapping.error}\u3002\u5C06\u53EA\u540C\u6B65\u5199\u4E86\u663E\u5F0F\u8DEF\u5F84\u7684\u7B14\u8BB0\u3002`);
       }
       this.lastReport = await syncFiles(this.app, this.settings, {
         records: this.records,
@@ -13309,11 +13700,11 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       const report = this.lastReport;
       await this.touchTranslationsFromReport(report);
       notice.hide();
-      new import_obsidian7.Notice(`\u540C\u6B65\u5B8C\u6210\uFF1A\u65B0\u5EFA ${report.created}\uFF0C\u66F4\u65B0 ${report.updated}\uFF0C\u51B2\u7A81 ${report.conflicts}\uFF0C\u8FDC\u7AEF\u5DF2\u6539 ${report.remoteChanged}\uFF0C\u672A\u8986\u76D6 ${report.adopted}\uFF0C\u5931\u8D25 ${report.failed}`);
+      new import_obsidian8.Notice(`\u540C\u6B65\u5B8C\u6210\uFF1A\u65B0\u5EFA ${report.created}\uFF0C\u66F4\u65B0 ${report.updated}\uFF0C\u51B2\u7A81 ${report.conflicts}\uFF0C\u8FDC\u7AEF\u5DF2\u6539 ${report.remoteChanged}\uFF0C\u672A\u8986\u76D6 ${report.adopted}\uFF0C\u5931\u8D25 ${report.failed}`);
       this.refreshView();
     } catch (error) {
       notice.hide();
-      new import_obsidian7.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian8.Notice(error instanceof Error ? error.message : String(error));
     } finally {
       this.syncing = false;
     }
@@ -13350,7 +13741,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     }
     const leaf = this.app.workspace.getRightLeaf(false);
     if (!leaf) {
-      new import_obsidian7.Notice("\u65E0\u6CD5\u6253\u5F00\u7248\u672C\u7BA1\u7406");
+      new import_obsidian8.Notice("\u65E0\u6CD5\u6253\u5F00\u7248\u672C\u7BA1\u7406");
       return;
     }
     await leaf.setViewState({ type: VERSION_VIEW_TYPE, active: true });
@@ -13371,7 +13762,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     });
     await saveDocumentManifest(vault, manifest);
     await this.refreshDocuments();
-    new import_obsidian7.Notice(`\u5DF2\u521B\u5EFA\u6587\u6863\u96C6 ${manifest.documentId}`);
+    new import_obsidian8.Notice(`\u5DF2\u521B\u5EFA\u6587\u6863\u96C6 ${manifest.documentId}`);
   }
   async createDocumentVersion(documentId, input) {
     const vault = this.documentVault();
@@ -13380,7 +13771,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const next = createDocumentVersion(loaded.manifest, input);
     await saveDocumentManifest(vault, next);
     await this.refreshDocuments();
-    new import_obsidian7.Notice(`\u5DF2\u521B\u5EFA\u7248\u672C ${input.versionId.trim()}`);
+    new import_obsidian8.Notice(`\u5DF2\u521B\u5EFA\u7248\u672C ${input.versionId.trim()}`);
   }
   async copyDocumentVersion(documentId, sourceVersion, targetVersion) {
     const vault = this.documentVault();
@@ -13391,7 +13782,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const files = [];
     for (const path of collectVersionFilePaths(source, allMarkdown)) {
       const file = this.app.vault.getAbstractFileByPath(path);
-      if (!(file instanceof import_obsidian7.TFile)) continue;
+      if (!(file instanceof import_obsidian8.TFile)) continue;
       files.push({ localPath: path, markdown: await this.app.vault.read(file) });
     }
     if (files.length === 0) throw new Error(`\u7248\u672C ${sourceVersion} \u4E0B\u6CA1\u6709\u53EF\u590D\u5236\u7684\u7B14\u8BB0`);
@@ -13402,7 +13793,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     });
     await applyVersionCopy(vault, plan);
     await this.refreshDocuments();
-    new import_obsidian7.Notice(`\u5DF2\u590D\u5236 ${sourceVersion} \u5230 ${targetVersion}\uFF0C\u5171 ${plan.files.length} \u7BC7\uFF0C\u672A\u6539\u52A8\u6E90\u7248\u672C\u6587\u4EF6`);
+    new import_obsidian8.Notice(`\u5DF2\u590D\u5236 ${sourceVersion} \u5230 ${targetVersion}\uFF0C\u5171 ${plan.files.length} \u7BC7\uFF0C\u672A\u6539\u52A8\u6E90\u7248\u672C\u6587\u4EF6`);
   }
   async changeVersionStatus(documentId, versionId, status) {
     const nextStatus = status.trim();
@@ -13415,12 +13806,12 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const next = transitionVersionStatus(loaded.manifest, versionId.trim(), nextStatus);
     await saveDocumentManifest(vault, next);
     await this.refreshDocuments();
-    new import_obsidian7.Notice(`\u7248\u672C ${versionId} \u5DF2\u6539\u4E3A ${nextStatus}\u3002\u5F52\u6863\u4E0D\u4F1A\u5220\u9664\u5386\u53F2\u5185\u5BB9\u3002`);
+    new import_obsidian8.Notice(`\u7248\u672C ${versionId} \u5DF2\u6539\u4E3A ${nextStatus}\u3002\u5F52\u6863\u4E0D\u4F1A\u5220\u9664\u5386\u53F2\u5185\u5BB9\u3002`);
   }
   async publishDocumentVersion(documentId, versionId, options2) {
     this.assertConfigured();
     if (this.syncing) {
-      new import_obsidian7.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
+      new import_obsidian8.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
       return;
     }
     const vault = this.documentVault();
@@ -13437,7 +13828,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const files = [];
     for (const note of notes) {
       const file = this.app.vault.getAbstractFileByPath(note.localPath);
-      if (file instanceof import_obsidian7.TFile && file.extension === "md") {
+      if (file instanceof import_obsidian8.TFile && file.extension === "md") {
         existing.push(note.localPath);
         files.push(file);
       } else if (file) {
@@ -13487,7 +13878,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       throw new Error(staleHint);
     }
     this.syncing = true;
-    const notice = new import_obsidian7.Notice(`\u6B63\u5728\u53D1\u5E03 ${documentId} ${versionId}\u2026`, 0);
+    const notice = new import_obsidian8.Notice(`\u6B63\u5728\u53D1\u5E03 ${documentId} ${versionId}\u2026`, 0);
     try {
       const mapping = await this.mappingConfigForSync();
       const pathHints = {};
@@ -13518,7 +13909,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       }
       await this.refreshDocuments();
       notice.hide();
-      new import_obsidian7.Notice(
+      new import_obsidian8.Notice(
         outcome.success ? `\u7248\u672C ${versionId} \u53D1\u5E03\u6210\u529F${outcome.defaultVersionSwitched ? `\uFF0C\u9ED8\u8BA4\u7248\u672C\u5DF2\u5207\u6362\u4E3A ${outcome.defaultVersion}` : ""}` : `\u7248\u672C ${versionId} \u53D1\u5E03\u672A\u5B8C\u5168\u6210\u529F\uFF0C\u9ED8\u8BA4\u7248\u672C\u4ECD\u4E3A ${outcome.defaultVersion ?? "\u672A\u8BBE\u7F6E"}`
       );
       this.refreshView();
@@ -13535,20 +13926,90 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     return this.reviewBatches;
   }
   async resolveOperator() {
-    try {
-      const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
-      const operator = await client.whoamiProfile();
-      this.lastOperator = operator;
-      return operator;
-    } catch {
-      return this.lastOperator ?? void 0;
+    const resolution = await this.resolveCurrentOperator();
+    return resolution.operatorVerified ? resolution.operator : void 0;
+  }
+  async resolveCurrentOperator() {
+    const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
+    const resolution = await resolveVerifiedOperator(() => client.whoamiProfile());
+    if (resolution.operatorVerified && resolution.operator) {
+      this.lastOperator = resolution.operator;
     }
+    return resolution;
   }
   async recordSyncOperator(report) {
-    const next = attachOperatorToReport(report, await this.resolveOperator());
+    const resolution = await this.resolveCurrentOperator();
+    const next = attachOperatorToReport(report, resolution);
     this.syncHistory = appendSyncHistory(this.syncHistory, historyEntriesFromReport(next));
-    this.lastOperator = next.operator ?? this.lastOperator;
     return next;
+  }
+  async claimActiveNote() {
+    try {
+      this.assertConfigured();
+    } catch (error) {
+      new import_obsidian8.Notice(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== "md") {
+      new import_obsidian8.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
+      return;
+    }
+    const notice = new import_obsidian8.Notice("\u6B63\u5728\u8BFB\u53D6\u8FDC\u7AEF\u9875\u9762\u2026", 0);
+    try {
+      const mapping = await this.mappingConfigForSync();
+      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await this.app.vault.read(file));
+      const resolved = resolveSyncTargets([{ localPath: file.path, frontmatter }], mapping.config);
+      const target = resolved.targets[0];
+      if (!target) {
+        const blocked = resolved.blocked[0];
+        throw new Error(blocked?.message ?? "\u5F53\u524D\u7B14\u8BB0\u6CA1\u6709\u53EF\u8BA4\u9886\u7684\u6620\u5C04\u76EE\u6807\u3002\u8BF7\u5148\u5199 wikiPath / wiki.path\uFF0C\u6216\u628A\u5B83\u653E\u5230\u5DF2\u914D\u7F6E\u7684\u76EE\u5F55\u6620\u5C04\u4E2D\u3002");
+      }
+      const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
+      const site = await client.getSite(target.siteId.trim() || "current");
+      const proposal = await inspectClaimTarget(this.app, this.settings, {
+        records: this.records,
+        assets: this.assets,
+        persist: () => this.persist()
+      }, file, target, client, site);
+      const current = await this.resolveCurrentOperator();
+      notice.hide();
+      new ClaimModal(this.app, {
+        proposal,
+        currentOperator: current.operatorVerified ? current.operator : void 0,
+        lastIdentifiedOperator: this.lastOperator ?? void 0
+      }, async (choice, confirmOverwriteRemote) => {
+        const decision = applyClaimDecision({ proposal, choice, confirmOverwriteRemote });
+        if (decision.choice === "defer") {
+          new import_obsidian8.Notice(decision.message);
+          return;
+        }
+        if (decision.choice === "accept-remote") {
+          this.records[proposal.localPath] = decision.record;
+          await this.persist();
+          new import_obsidian8.Notice(decision.message);
+          this.refreshView();
+          return;
+        }
+        this.lastReport = await syncFiles(this.app, this.settings, {
+          records: this.records,
+          assets: this.assets,
+          persist: () => this.persist()
+        }, [file], {
+          mappingConfig: mapping.config,
+          claimWrites: {
+            [file.path]: { confirm: true, plannedRemoteHash: proposal.remoteHash }
+          }
+        });
+        this.lastReport = await this.recordSyncOperator(this.lastReport);
+        await this.persist();
+        new import_obsidian8.Notice(this.lastReport.items[0]?.message ?? decision.message);
+        this.refreshView();
+      }).open();
+    } catch (error) {
+      notice.hide();
+      new import_obsidian8.Notice(error instanceof Error ? error.message : String(error));
+    }
   }
   async submitVersionReview(documentId, versionId) {
     await this.refreshDocuments();
@@ -13559,7 +14020,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     if (notes.length === 0) throw new Error(`\u7248\u672C ${versionId} \u6CA1\u6709\u53EF\u5BA1\u6838\u7684\u7B14\u8BB0`);
     const existing = notes.map((note) => note.localPath).filter((path) => {
       const file = this.app.vault.getAbstractFileByPath(path);
-      return file instanceof import_obsidian7.TFile && file.extension === "md";
+      return file instanceof import_obsidian8.TFile && file.extension === "md";
     });
     const integrity = inspectVersionNotes(notes, existing);
     if (integrity.missing > 0) {
@@ -13569,7 +14030,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const items = [];
     for (const note of notes) {
       const file = this.app.vault.getAbstractFileByPath(note.localPath);
-      const frontmatter = file instanceof import_obsidian7.TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await this.app.vault.read(file)) : void 0;
+      const frontmatter = file instanceof import_obsidian8.TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await this.app.vault.read(file)) : void 0;
       const ownership = resolveOwnership(
         ownershipFromFrontmatter(frontmatter),
         note.locale,
@@ -13595,7 +14056,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     });
     await saveReviewBatch(this.documentVault(), batch);
     await this.refreshReviews();
-    new import_obsidian7.Notice(`\u5DF2\u63D0\u4EA4 ${documentId} ${versionId} \u5BA1\u6838\uFF0C\u5171 ${items.length} \u7BC7`);
+    new import_obsidian8.Notice(`\u5DF2\u63D0\u4EA4 ${documentId} ${versionId} \u5BA1\u6838\uFF0C\u5171 ${items.length} \u7BC7`);
     return batch;
   }
   async decideVersionReview(batchId, decision, comment) {
@@ -13607,7 +14068,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const next = decideReviewBatch(current, decision, reviewer, comment);
     await saveReviewBatch(this.documentVault(), next);
     await this.refreshReviews();
-    new import_obsidian7.Notice(decision === "approved" ? `\u5DF2\u6279\u51C6 ${batchId}\uFF0C\u53EF\u4EE5\u53D1\u5E03` : `\u5DF2\u9A73\u56DE ${batchId}`);
+    new import_obsidian8.Notice(decision === "approved" ? `\u5DF2\u6279\u51C6 ${batchId}\uFF0C\u53EF\u4EE5\u53D1\u5E03` : `\u5DF2\u9A73\u56DE ${batchId}`);
     return next;
   }
   async touchTranslationsFromReport(report) {
@@ -13644,12 +14105,12 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     const existing = this.app.vault.getMarkdownFiles().map((file) => file.path);
     const result = removeMissingVersionPages(loaded.manifest, versionId.trim(), existing);
     if (result.removed.length === 0) {
-      new import_obsidian7.Notice(`\u7248\u672C ${versionId} \u6CA1\u6709\u9700\u8981\u4ECE\u6E05\u5355\u79FB\u9664\u7684\u7F3A\u5931\u9875\u9762`);
+      new import_obsidian8.Notice(`\u7248\u672C ${versionId} \u6CA1\u6709\u9700\u8981\u4ECE\u6E05\u5355\u79FB\u9664\u7684\u7F3A\u5931\u9875\u9762`);
       return 0;
     }
     await saveDocumentManifest(vault, result.manifest);
     await this.refreshDocuments();
-    new import_obsidian7.Notice(`\u5DF2\u4ECE\u7248\u672C ${versionId} \u6E05\u5355\u79FB\u9664 ${result.removed.length} \u4E2A\u7F3A\u5931\u9875\u9762\uFF0C\u672A\u5199\u5165 Wiki.js`);
+    new import_obsidian8.Notice(`\u5DF2\u4ECE\u7248\u672C ${versionId} \u6E05\u5355\u79FB\u9664 ${result.removed.length} \u4E2A\u7F3A\u5931\u9875\u9762\uFF0C\u672A\u5199\u5165 Wiki.js`);
     return result.removed.length;
   }
   async currentReviewHashes(notes) {
@@ -13661,7 +14122,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
   }
   async hashNoteForReview(note) {
     const file = this.app.vault.getAbstractFileByPath(note.localPath);
-    if (!(file instanceof import_obsidian7.TFile)) throw new Error(`\u627E\u4E0D\u5230\u7B14\u8BB0 ${note.localPath}`);
+    if (!(file instanceof import_obsidian8.TFile)) throw new Error(`\u627E\u4E0D\u5230\u7B14\u8BB0 ${note.localPath}`);
     const markdown = await this.app.vault.read(file);
     const assetHashes = await this.hashReferencedAssetsForReview(file);
     return hashReviewContent(reviewHashInputFromMarkdown(note.localPath, markdown, {

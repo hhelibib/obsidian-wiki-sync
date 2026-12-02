@@ -49,6 +49,8 @@ export function reasonMessage(plan: SyncPlanItem): string {
       return "Wiki.js 上已有此路径的页面，且没有可靠同步基线，未覆盖";
     case "create":
       return "将新建页面";
+    case "claimed-local":
+      return "已确认以本地为准，将推送到 Wiki.js";
     case "missing-local-hash":
       return "无法计算本地内容哈希";
     default:

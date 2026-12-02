@@ -55,6 +55,7 @@ export interface AssetRecord {
   lastUploadTime: number;
 }
 
+/** Device-private plugin data (records, assets, history). Not the shared .wiki-sync YAML. */
 export interface StoredData {
   schemaVersion: number;
   settings: WikiSyncSettings;

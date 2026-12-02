@@ -20,7 +20,9 @@ export {
   historyEntriesFromReport,
   operatorHasSecrets,
   parseOperator,
+  resolveVerifiedOperator,
   sanitizeOperator,
+  type OperatorResolution,
 } from "./operator";
 export { ownershipFromFrontmatter, resolveOwnership } from "./owners";
 export {

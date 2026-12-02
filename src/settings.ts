@@ -93,7 +93,7 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
 
   new Setting(container)
     .setName("版本发布前需要审核")
-    .setDesc("仅影响按版本批量发布。普通 wikiPath 同步仍然可以直接推送。审核通过后才允许发布；不要求走 Git 或 Pull Request。")
+    .setDesc("仅影响按版本批量发布。普通 wikiPath 同步仍然可以直接推送。审核通过后才允许发布；不要求走 Git 或 Pull Request。审核批次和文档清单是库内共享的 .wiki-sync YAML；页面同步基线保存在本机插件数据中，不会随库自动共享。")
     .addToggle((toggle) =>
       toggle.setValue(plugin.settings.requireReviewBeforeVersionPublish).onChange(async (value) => {
         plugin.settings.requireReviewBeforeVersionPublish = value;

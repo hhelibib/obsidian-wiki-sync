@@ -1,4 +1,4 @@
-import type { SyncHistoryEntry, SyncItemResult, SyncReport } from "../types/sync";
+import type { OperatorSource, SyncHistoryEntry, SyncItemResult, SyncReport } from "../types/sync";
 import type { SyncOperator } from "../types/collaboration";
 
 const SECRET_KEY = /token|password|secret|authorization|apikey|api_key|credential/i;
@@ -35,21 +35,83 @@ export function operatorHasSecrets(value: unknown): boolean {
   return Object.keys(value).some((key) => SECRET_KEY.test(key) && value[key] != null && value[key] !== "");
 }
 
-export function attachOperatorToReport(report: SyncReport, operator: SyncOperator | null | undefined): SyncReport {
-  if (!operator) return report;
-  return { ...report, operator };
+export interface OperatorResolution {
+  operator?: SyncOperator;
+  operatorVerified: boolean;
+  operatorSource: OperatorSource;
+}
+
+/**
+ * Resolve the operator for this run only. A previous whoami result must not be
+ * supplied as a fallback; a failed call leaves the run unverified.
+ */
+export async function resolveVerifiedOperator(whoami: () => Promise<SyncOperator>): Promise<OperatorResolution> {
+  try {
+    const operator = await whoami();
+    if (!operator?.name?.trim()) {
+      return { operatorVerified: false, operatorSource: "none" };
+    }
+    return { operator, operatorVerified: true, operatorSource: "whoami" };
+  } catch {
+    return { operatorVerified: false, operatorSource: "none" };
+  }
+}
+
+export function attachOperatorToReport(
+  report: SyncReport,
+  operatorOrResolution: SyncOperator | OperatorResolution | null | undefined,
+): SyncReport {
+  const resolution = asResolution(operatorOrResolution);
+  const next: SyncReport = {
+    ...report,
+    operatorVerified: resolution.operatorVerified,
+    operatorSource: resolution.operatorSource,
+  };
+  if (resolution.operatorVerified && resolution.operator) {
+    next.operator = resolution.operator;
+  } else {
+    delete next.operator;
+  }
+  return next;
 }
 
 export function historyEntriesFromReport(report: SyncReport, operator?: SyncOperator | null): SyncHistoryEntry[] {
-  const who = operator ?? report.operator;
-  return report.items.map((item) => historyEntryFromItem(item, report.finishedAt, who));
+  const verified = report.operatorVerified !== false;
+  const who = operator ?? (verified ? report.operator : undefined);
+  return report.items.map((item) => historyEntryFromItem(item, report.finishedAt, who, {
+    operatorVerified: verified && Boolean(who),
+    operatorSource: who ? report.operatorSource ?? "whoami" : "none",
+  }));
 }
 
-export function historyEntryFromItem(item: SyncItemResult, at: number, operator?: SyncOperator | null): SyncHistoryEntry {
+export function historyEntryFromItem(
+  item: SyncItemResult,
+  at: number,
+  operator?: SyncOperator | null,
+  meta?: { operatorVerified?: boolean; operatorSource?: OperatorSource },
+): SyncHistoryEntry {
   const entry: SyncHistoryEntry = { at, localPath: item.localPath, action: item.action };
   if (item.message) entry.message = item.message;
-  if (operator) entry.operator = operator;
+  if (operator && meta?.operatorVerified !== false) entry.operator = operator;
+  if (meta?.operatorVerified != null) entry.operatorVerified = meta.operatorVerified;
+  if (meta?.operatorSource) entry.operatorSource = meta.operatorSource;
   return entry;
+}
+
+function isOperatorResolution(value: SyncOperator | OperatorResolution): value is OperatorResolution {
+  return "operatorVerified" in value;
+}
+
+function asResolution(value: SyncOperator | OperatorResolution | null | undefined): OperatorResolution {
+  if (!value) return { operatorVerified: false, operatorSource: "none" };
+  if (isOperatorResolution(value)) {
+    return {
+      operator: value.operator,
+      operatorVerified: Boolean(value.operatorVerified && value.operator),
+      operatorSource: value.operatorSource ?? (value.operatorVerified ? "whoami" : "none"),
+    };
+  }
+  return { operator: value, operatorVerified: true, operatorSource: "whoami" };
 }
 
 export function appendSyncHistory(

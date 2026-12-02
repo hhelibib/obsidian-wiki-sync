@@ -9,7 +9,10 @@ import { MAX_ASSET_BYTES, type LinkContext, resolveMarkdownLink, resolveWikiLink
 import { applyMappingDefaults, loadVaultMappingConfig } from "./mapping/vault";
 import { buildMappingPreview, type PreviewNoteInput, type VaultMappingPreview } from "./mapping/preview";
 import { WikiSyncSettingTab } from "./settings";
-import { syncFiles } from "./sync/engine";
+import { applyClaimDecision } from "./sync/claim";
+import { inspectClaimTarget, syncFiles } from "./sync/engine";
+import { resolveSyncTargets } from "./sync/resolve-targets";
+import { ClaimModal } from "./ui/claim-modal";
 import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage } from "./token-store";
 import { migrateStoredData } from "./storage/migrate";
 import {
@@ -50,6 +53,7 @@ import {
   loadReviewBatches,
   ownershipFromFrontmatter,
   resolveOwnership,
+  resolveVerifiedOperator,
   reviewHashInputFromMarkdown,
   saveReviewBatch,
   type ReviewBatch,
@@ -129,6 +133,13 @@ export default class WikiSyncPlugin extends Plugin {
       name: "同步当前笔记到 Wiki.js",
       callback: () => {
         void this.syncActive();
+      },
+    });
+    this.addCommand({
+      id: "claim-active",
+      name: "认领当前笔记的远端页面",
+      callback: () => {
+        void this.claimActiveNote();
       },
     });
   }
@@ -652,21 +663,93 @@ export default class WikiSyncPlugin extends Plugin {
   }
 
   private async resolveOperator(): Promise<SyncOperator | undefined> {
-    try {
-      const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
-      const operator = await client.whoamiProfile();
-      this.lastOperator = operator;
-      return operator;
-    } catch {
-      return this.lastOperator ?? undefined;
+    const resolution = await this.resolveCurrentOperator();
+    return resolution.operatorVerified ? resolution.operator : undefined;
+  }
+
+  private async resolveCurrentOperator() {
+    const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
+    const resolution = await resolveVerifiedOperator(() => client.whoamiProfile());
+    if (resolution.operatorVerified && resolution.operator) {
+      this.lastOperator = resolution.operator;
     }
+    return resolution;
   }
 
   private async recordSyncOperator(report: SyncReport): Promise<SyncReport> {
-    const next = attachOperatorToReport(report, await this.resolveOperator());
+    const resolution = await this.resolveCurrentOperator();
+    const next = attachOperatorToReport(report, resolution);
     this.syncHistory = appendSyncHistory(this.syncHistory, historyEntriesFromReport(next));
-    this.lastOperator = next.operator ?? this.lastOperator;
     return next;
+  }
+
+  async claimActiveNote(): Promise<void> {
+    try {
+      this.assertConfigured();
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== "md") {
+      new Notice("请先打开一篇 Markdown 笔记");
+      return;
+    }
+    const notice = new Notice("正在读取远端页面…", 0);
+    try {
+      const mapping = await this.mappingConfigForSync();
+      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await this.app.vault.read(file));
+      const resolved = resolveSyncTargets([{ localPath: file.path, frontmatter }], mapping.config);
+      const target = resolved.targets[0];
+      if (!target) {
+        const blocked = resolved.blocked[0];
+        throw new Error(blocked?.message ?? "当前笔记没有可认领的映射目标。请先写 wikiPath / wiki.path，或把它放到已配置的目录映射中。");
+      }
+      const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
+      const site = await client.getSite(target.siteId.trim() || "current");
+      const proposal = await inspectClaimTarget(this.app, this.settings, {
+        records: this.records,
+        assets: this.assets,
+        persist: () => this.persist(),
+      }, file, target, client, site);
+      const current = await this.resolveCurrentOperator();
+      notice.hide();
+      new ClaimModal(this.app, {
+        proposal,
+        currentOperator: current.operatorVerified ? current.operator : undefined,
+        lastIdentifiedOperator: this.lastOperator ?? undefined,
+      }, async (choice, confirmOverwriteRemote) => {
+        const decision = applyClaimDecision({ proposal, choice, confirmOverwriteRemote });
+        if (decision.choice === "defer") {
+          new Notice(decision.message);
+          return;
+        }
+        if (decision.choice === "accept-remote") {
+          this.records[proposal.localPath] = decision.record;
+          await this.persist();
+          new Notice(decision.message);
+          this.refreshView();
+          return;
+        }
+        this.lastReport = await syncFiles(this.app, this.settings, {
+          records: this.records,
+          assets: this.assets,
+          persist: () => this.persist(),
+        }, [file], {
+          mappingConfig: mapping.config,
+          claimWrites: {
+            [file.path]: { confirm: true, plannedRemoteHash: proposal.remoteHash },
+          },
+        });
+        this.lastReport = await this.recordSyncOperator(this.lastReport);
+        await this.persist();
+        new Notice(this.lastReport.items[0]?.message ?? decision.message);
+        this.refreshView();
+      }).open();
+    } catch (error) {
+      notice.hide();
+      new Notice(error instanceof Error ? error.message : String(error));
+    }
   }
 
   async submitVersionReview(documentId: string, versionId: string): Promise<ReviewBatch> {

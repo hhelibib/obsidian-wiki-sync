@@ -8,7 +8,6 @@ import {
   readPublishState,
   readTags,
   sha256Bytes,
-  sha256Text,
   truncate,
 } from "../content/paths";
 import { applyMappingDefaults } from "../mapping/vault";
@@ -23,12 +22,15 @@ import {
 } from "../types";
 import type { AssetRecord, DocumentIdentity, PageRecord, SyncItemResult, SyncReport, WikiSyncSettings } from "../types";
 import { buildSyncReport } from "../types";
+import { type ClaimProposal } from "./claim";
+import { hashLocalSyncContent } from "./content-hash";
 import { planMessage } from "./executor";
 import { baselineFromRecord, decideSync } from "./planner";
+import { findRecordForNote, relocateRecord } from "./record-lookup";
 import { hashRemoteSnapshot, remoteSnapshotFromPage, remoteSnapshotFromWrite } from "./remote-hash";
 import { groupTargetsBySite, issueMessage, resolveSyncTargets } from "./resolve-targets";
-
-const FORMAT_VERSION = 2;
+import { preWriteBlockMessage, revalidateRemoteForWrite } from "./write-guard";
+import { withPageWriteLock } from "./write-lock";
 
 marked.use({ gfm: true, breaks: false });
 
@@ -42,6 +44,8 @@ export interface SyncFilesOptions {
   mappingConfig?: WikiMappingConfig;
   /** Fallback remote paths when frontmatter has no path, such as version manifest entries. */
   pathHints?: Record<string, string>;
+  /** User-confirmed claim writes that may push after adopt/conflict, using the hash shown at confirm time. */
+  claimWrites?: Record<string, { confirm: true; plannedRemoteHash?: string | null }>;
 }
 
 export async function syncFiles(
@@ -112,6 +116,8 @@ export async function syncFiles(
       frontmatter: note.frontmatter,
       meta: note.meta,
       target,
+      occupiedPaths: files.map((item) => item.path),
+      claimWrite: options?.claimWrites?.[note.file.path],
     }));
   }
 
@@ -179,6 +185,8 @@ async function syncOne(
     frontmatter: FrontMatterCache | undefined;
     meta: WikiNoteMeta;
     target: ResolvedSyncTarget;
+    occupiedPaths: string[];
+    claimWrite?: { confirm: true; plannedRemoteHash?: string | null };
   },
 ): Promise<SyncItemResult> {
   const { file, meta } = job;
@@ -214,26 +222,35 @@ async function syncOne(
     const tags = readTags(meta.tags);
     const publishState = readPublishState(meta.publishState, undefined, settings.publishState);
     const assetHashes = await hashReferencedAssets(app, file);
-    const contentHash = await sha256Text(
-      JSON.stringify({
-        version: FORMAT_VERSION,
-        wikiPath,
-        title,
-        description,
-        locale,
-        publishState,
-        tags: tags?.tags ?? null,
-        body,
-        assetHashes,
-      }),
-    );
+    const warnings: string[] = [];
+    const contentHash = await hashLocalSyncContent({
+      wikiPath,
+      title,
+      description,
+      locale,
+      publishState,
+      tags: tags?.tags ?? null,
+      body,
+      assetHashes,
+    });
 
-    const existing = store.records[file.path];
+    const found = findRecordForNote(store.records, {
+      localPath: file.path,
+      siteId,
+      identity,
+      remotePath: wikiPath,
+      occupiedPaths: job.occupiedPaths,
+    });
+    const existing = found ? relocateRecord(store.records, found, file.path) : store.records[file.path];
+    if (found?.migratedFrom) {
+      warnings.push(`同步记录已从 ${found.migratedFrom} 迁移到 ${file.path}`);
+      await store.persist();
+    }
     const baseline = baselineFromRecord(existing, siteId);
     const remote = await loadRemotePage(client, siteId, existing, wikiPath, locale);
     const remoteSnapshot = remote ? remoteSnapshotFromPage(remote) : null;
     const remoteHash = remoteSnapshot ? await hashRemoteSnapshot(remoteSnapshot) : null;
-    const plan = decideSync({
+    let plan = decideSync({
       identity,
       localPath: file.path,
       remotePath: wikiPath,
@@ -244,7 +261,6 @@ async function syncOne(
       previousStatus: existing?.status,
     });
 
-    const warnings: string[] = [];
     if (remappedFrom) {
       warnings.push(`语言 ${remappedFrom} 未在站点启用，已改写成 ${locale}。网站只显示已启用的语言`);
     }
@@ -272,7 +288,14 @@ async function syncOne(
       };
     }
 
-    if (plan.action === "remote-changed" || plan.action === "conflict" || plan.action === "adopt") {
+    let action = plan.action;
+    if (job.claimWrite?.confirm && (action === "remote-changed" || action === "conflict" || action === "adopt")) {
+      action = remote ? "update" : "create";
+      plan = { ...plan, action, reason: "claimed-local" };
+      warnings.push("已确认以本地为准，将推送到 Wiki.js");
+    }
+
+    if (action === "remote-changed" || action === "conflict" || action === "adopt") {
       const message = planMessage(plan, warnings);
       store.records[file.path] = pendingPageRecord({
         previous: existing,
@@ -289,7 +312,7 @@ async function syncOne(
       return {
         localPath: file.path,
         wikiPath,
-        action: plan.action === "adopt" ? "adopted" : plan.action,
+        action: action === "adopt" ? "adopted" : action,
         message,
       };
     }
@@ -329,7 +352,36 @@ async function syncOne(
     };
     if (tags) page.tags = tags.tags;
 
-    const saved = await executeWrite(client, siteId, plan.action, remote, page, wikiPath, locale);
+    const lockId = remote?.id ?? `path:${wikiPath}:${locale}`;
+    const writeResult = await withPageWriteLock(siteId, lockId, async () => {
+      const check = await revalidateRemoteForWrite({
+        action: plan.action === "update" ? "update" : "create",
+        plannedRemoteHash: job.claimWrite?.plannedRemoteHash ?? remoteHash,
+        loadRemote: () => loadRemotePage(client, siteId, existing, wikiPath, locale),
+        hashRemote: hashLoadedPage,
+      });
+      if (!check.allow) return { blocked: check };
+      const writeAction = plan.action === "update" ? "update" : "create";
+      return { saved: await executeWrite(client, siteId, writeAction, check.page ?? remote, page, wikiPath, locale) };
+    });
+    if ("blocked" in writeResult && writeResult.blocked) {
+      const check = writeResult.blocked;
+      const message = [preWriteBlockMessage(check.reason), ...warnings].filter(Boolean).join("；");
+      store.records[file.path] = pendingPageRecord({
+        previous: existing,
+        identity,
+        localPath: file.path,
+        siteId,
+        remotePath: wikiPath,
+        remotePageId: check.page?.id ?? remote?.id,
+        observedRemoteHash: check.remoteHash ?? undefined,
+        status: "conflict",
+        message,
+      });
+      await store.persist();
+      return { localPath: file.path, wikiPath, action: "conflict", message };
+    }
+    const saved = writeResult.saved;
     if (settings.queueServerRender) {
       try {
         await client.queueRender(siteId, saved.page.id);
@@ -374,6 +426,67 @@ async function syncOne(
     await store.persist();
     return { localPath: file.path, wikiPath, action: "error", message };
   }
+}
+
+async function hashLoadedPage(page: WikiPage): Promise<string | null> {
+  const snapshot = remoteSnapshotFromPage(page);
+  return snapshot ? hashRemoteSnapshot(snapshot) : null;
+}
+
+
+export async function inspectClaimTarget(
+  app: App,
+  settings: WikiSyncSettings,
+  store: SyncStore,
+  file: TFile,
+  target: ResolvedSyncTarget,
+  client: WikiJsClient,
+  site: WikiSite,
+): Promise<ClaimProposal> {
+  const wikiPath = target.remotePath;
+  const locale = target.locale;
+  const siteId = site.id;
+  const source = await app.vault.read(file);
+  const body = stripFrontmatter(source, app, file);
+  const frontmatter = await readFrontmatter(app, file);
+  const meta = migrateLegacyFrontmatter(frontmatter as Record<string, unknown> | undefined);
+  const title = truncate(meta.title || file.basename, 255);
+  const description = truncate(meta.description || "", 255);
+  const tags = readTags(meta.tags);
+  const publishState = readPublishState(meta.publishState, undefined, settings.publishState);
+  const assetHashes = await hashReferencedAssets(app, file);
+  const localHash = await hashLocalSyncContent({
+    wikiPath,
+    title,
+    description,
+    locale,
+    publishState,
+    tags: tags?.tags ?? null,
+    body,
+    assetHashes,
+  });
+  const found = findRecordForNote(store.records, {
+    localPath: file.path,
+    siteId,
+    identity: target.identity,
+    remotePath: wikiPath,
+  });
+  const previous = found ? found.record : store.records[file.path];
+  const remote = await loadRemotePage(client, siteId, previous, wikiPath, locale);
+  const remoteHash = remote ? await hashLoadedPage(remote) : null;
+  const proposal: ClaimProposal = {
+    localPath: file.path,
+    siteId,
+    remotePath: remote?.path || wikiPath,
+    locale: remote?.locale || locale,
+    localHash,
+    identity: target.identity,
+    previous,
+  };
+  if (remote?.id) proposal.remotePageId = remote.id;
+  if (remoteHash) proposal.remoteHash = remoteHash;
+  if (remote?.title) proposal.remoteTitle = remote.title;
+  return proposal;
 }
 
 async function loadRemotePage(

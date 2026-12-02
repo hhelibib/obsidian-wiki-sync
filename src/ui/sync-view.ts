@@ -44,6 +44,7 @@ export class SyncView extends ItemView {
     this.button(actions, "版本管理", () => this.plugin.activateVersionView());
     this.button(actions, "同步全部", () => this.plugin.syncAll());
     this.button(actions, "同步当前笔记", () => this.plugin.syncActive());
+    this.button(actions, "认领当前笔记", () => this.plugin.claimActiveNote());
 
     this.renderPreview(root, this.plugin.lastMappingPreview);
     this.renderConversion(root, this.plugin.lastConversionPreview);
@@ -171,10 +172,16 @@ export class SyncView extends ItemView {
 
   private renderReport(root: HTMLElement, report: SyncReport | null): void {
     root.createEl("h4", { text: "同步结果" });
+    if (this.plugin.lastOperator) {
+      root.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: `上次识别用户（仅供展示，不会当作本次审计身份）：${this.plugin.lastOperator.name}`,
+      });
+    }
     if (!report) {
       root.createEl("p", {
         cls: "wiki-sync-muted",
-        text: "还没有同步。写了 wikiPath / wiki.path 的笔记，以及命中目录映射或规则的笔记会被推送。",
+        text: "还没有同步。写了 wikiPath / wiki.path 的笔记，以及命中目录映射或规则的笔记会被推送。若因无基线被 adopt 拦住，可用「认领当前笔记」建立本机基线。",
       });
       return;
     }
@@ -183,9 +190,12 @@ export class SyncView extends ItemView {
     summary.createEl("div", {
       text: `新建 ${report.created}，更新 ${report.updated}，未变化 ${report.skipped}，冲突 ${report.conflicts}，远端已改 ${report.remoteChanged}，未覆盖 ${report.adopted}，失败 ${report.failed}`,
     });
+    const operatorLine = report.operatorVerified && report.operator
+      ? ` · 操作者 ${report.operator.name}（whoami 已确认）`
+      : " · 本次未能确认操作者，未沿用上次识别用户";
     summary.createEl("div", {
       cls: "wiki-sync-muted",
-      text: `未设置路径而跳过 ${report.ignored} 篇 · ${new Date(report.finishedAt).toLocaleString()}${report.operator ? ` · 操作者 ${report.operator.name}` : ""}`,
+      text: `未设置路径而跳过 ${report.ignored} 篇 · ${new Date(report.finishedAt).toLocaleString()}${operatorLine}`,
     });
 
     const list = root.createEl("ul", { cls: "wiki-sync-log" });
