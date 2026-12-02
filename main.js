@@ -207,15 +207,73 @@ var PagesApi = class {
   }
 };
 
+// src/collaboration/operator.ts
+var SECRET_KEY = /token|password|secret|authorization|apikey|api_key|credential/i;
+function parseOperator(value) {
+  if (typeof value === "string") {
+    const name2 = value.trim();
+    return name2 ? { name: name2 } : null;
+  }
+  if (!isRecord(value)) return null;
+  const name = scalar(value.name) || scalar(value.displayName) || scalar(value.email) || scalar(value.id) || scalar(value.userId);
+  if (!name) return null;
+  const operator = { name };
+  const userId = scalar(value.id) || scalar(value.userId);
+  const email = scalar(value.email);
+  if (userId && userId !== name) operator.userId = userId;
+  if (email && email !== name) operator.email = email;
+  return operator;
+}
+function sanitizeOperator(value) {
+  const operator = parseOperator(stripSecrets(value));
+  return operator ?? void 0;
+}
+function attachOperatorToReport(report, operator) {
+  if (!operator) return report;
+  return { ...report, operator };
+}
+function historyEntriesFromReport(report, operator) {
+  const who = operator ?? report.operator;
+  return report.items.map((item) => historyEntryFromItem(item, report.finishedAt, who));
+}
+function historyEntryFromItem(item, at, operator) {
+  const entry = { at, localPath: item.localPath, action: item.action };
+  if (item.message) entry.message = item.message;
+  if (operator) entry.operator = operator;
+  return entry;
+}
+function appendSyncHistory(existing, entries, limit = 200) {
+  return [...existing ?? [], ...entries].slice(-limit);
+}
+function stripSecrets(value) {
+  if (!isRecord(value)) return value;
+  const clean = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (SECRET_KEY.test(key)) continue;
+    clean[key] = entry;
+  }
+  return clean;
+}
+function scalar(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // src/api/sites-api.ts
 var SitesApi = class {
   constructor(http) {
     this.http = http;
   }
   async whoami() {
+    return (await this.whoamiProfile()).name;
+  }
+  async whoamiProfile() {
     const data = await this.http.request("GET", "/_api/users/whoami");
-    const name = stringField(data, "name") || stringField(data, "email") || stringField(data, "id");
-    return name || "\u5DF2\u8BA4\u8BC1";
+    return parseOperator(data) ?? { name: "\u5DF2\u8BA4\u8BC1" };
   }
   async getSite(siteIdOrHostname) {
     const data = await this.http.request("GET", `/_api/sites/${encodeURIComponent(siteIdOrHostname)}`);
@@ -237,10 +295,6 @@ function siteLabel(site) {
   const name = title && hostname && title !== hostname ? `${title}\uFF08${hostname}\uFF09` : title || hostname || site.id;
   return site.isEnabled === false ? `${name}\uFF08\u5DF2\u505C\u7528\uFF09` : name;
 }
-function stringField(data, key) {
-  const value = data[key];
-  return typeof value === "string" && value.trim() ? value.trim() : void 0;
-}
 
 // src/api/wiki-client.ts
 var WikiJsClient = class {
@@ -252,6 +306,9 @@ var WikiJsClient = class {
   }
   whoami() {
     return this.sites.whoami();
+  }
+  whoamiProfile() {
+    return this.sites.whoamiProfile();
   }
   getSite(siteIdOrHostname) {
     return this.sites.getSite(siteIdOrHostname);
@@ -4111,13 +4168,13 @@ function composeCollection(CN2, ctx, token, props, onError) {
 }
 
 // node_modules/yaml/browser/dist/compose/resolve-block-scalar.js
-function resolveBlockScalar(ctx, scalar, onError) {
-  const start = scalar.offset;
-  const header = parseBlockScalarHeader(scalar, ctx.options.strict, onError);
+function resolveBlockScalar(ctx, scalar2, onError) {
+  const start = scalar2.offset;
+  const header = parseBlockScalarHeader(scalar2, ctx.options.strict, onError);
   if (!header)
     return { value: "", type: null, comment: "", range: [start, start, start] };
   const type = header.mode === ">" ? Scalar.BLOCK_FOLDED : Scalar.BLOCK_LITERAL;
-  const lines = scalar.source ? splitLines(scalar.source) : [];
+  const lines = scalar2.source ? splitLines(scalar2.source) : [];
   let chompStart = lines.length;
   for (let i = lines.length - 1; i >= 0; --i) {
     const content = lines[i][1];
@@ -4129,12 +4186,12 @@ function resolveBlockScalar(ctx, scalar, onError) {
   if (chompStart === 0) {
     const value2 = header.chomp === "+" && lines.length > 0 ? "\n".repeat(Math.max(1, lines.length - 1)) : "";
     let end2 = start + header.length;
-    if (scalar.source)
-      end2 += scalar.source.length;
+    if (scalar2.source)
+      end2 += scalar2.source.length;
     return { value: value2, type, comment: header.comment, range: [start, end2, end2] };
   }
-  let trimIndent = scalar.indent + header.indent;
-  let offset = scalar.offset + header.length;
+  let trimIndent = scalar2.indent + header.indent;
+  let offset = scalar2.offset + header.length;
   let contentStart = 0;
   for (let i = 0; i < chompStart; ++i) {
     const [indent, content] = lines[i];
@@ -4212,7 +4269,7 @@ function resolveBlockScalar(ctx, scalar, onError) {
     default:
       value += "\n";
   }
-  const end = start + header.length + scalar.source.length;
+  const end = start + header.length + scalar2.source.length;
   return { value, type, comment: header.comment, range: [start, end, end] };
 }
 function parseBlockScalarHeader({ offset, props }, strict, onError) {
@@ -4287,8 +4344,8 @@ function splitLines(source) {
 }
 
 // node_modules/yaml/browser/dist/compose/resolve-flow-scalar.js
-function resolveFlowScalar(scalar, strict, onError) {
-  const { offset, type, source, end } = scalar;
+function resolveFlowScalar(scalar2, strict, onError) {
+  const { offset, type, source, end } = scalar2;
   let _type;
   let value;
   const _onError = (rel, code, msg) => onError(offset + rel, code, msg);
@@ -4307,7 +4364,7 @@ function resolveFlowScalar(scalar, strict, onError) {
       break;
     /* istanbul ignore next should not happen */
     default:
-      onError(scalar, "UNEXPECTED_TOKEN", `Expected a flow scalar value, but found: ${type}`);
+      onError(scalar2, "UNEXPECTED_TOKEN", `Expected a flow scalar value, but found: ${type}`);
       return {
         value: "",
         type: null,
@@ -4512,26 +4569,26 @@ function composeScalar(ctx, token, tagToken, onError) {
     tag2 = findScalarTagByTest(ctx, value, token, onError);
   else
     tag2 = ctx.schema[SCALAR];
-  let scalar;
+  let scalar2;
   try {
     const res = tag2.resolve(value, (msg) => onError(tagToken ?? token, "TAG_RESOLVE_FAILED", msg), ctx.options);
-    scalar = isScalar(res) ? res : new Scalar(res);
+    scalar2 = isScalar(res) ? res : new Scalar(res);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     onError(tagToken ?? token, "TAG_RESOLVE_FAILED", msg);
-    scalar = new Scalar(value);
+    scalar2 = new Scalar(value);
   }
-  scalar.range = range;
-  scalar.source = value;
+  scalar2.range = range;
+  scalar2.source = value;
   if (type)
-    scalar.type = type;
+    scalar2.type = type;
   if (tagName)
-    scalar.tag = tagName;
+    scalar2.tag = tagName;
   if (tag2.format)
-    scalar.format = tag2.format;
+    scalar2.format = tag2.format;
   if (comment)
-    scalar.comment = comment;
-  return scalar;
+    scalar2.comment = comment;
+  return scalar2;
 }
 function findScalarTagByName(schema4, value, tagName, tagToken, onError) {
   if (tagName === "!")
@@ -6002,37 +6059,37 @@ var Parser = class {
       };
     }
   }
-  *scalar(scalar) {
+  *scalar(scalar2) {
     if (this.type === "map-value-ind") {
       const prev = getPrevProps(this.peek(2));
       const start = getFirstKeyStartProps(prev);
       let sep;
-      if (scalar.end) {
-        sep = scalar.end;
+      if (scalar2.end) {
+        sep = scalar2.end;
         sep.push(this.sourceToken);
-        delete scalar.end;
+        delete scalar2.end;
       } else
         sep = [this.sourceToken];
       const map2 = {
         type: "block-map",
-        offset: scalar.offset,
-        indent: scalar.indent,
-        items: [{ start, key: scalar, sep }]
+        offset: scalar2.offset,
+        indent: scalar2.indent,
+        items: [{ start, key: scalar2, sep }]
       };
       this.onKeyLine = true;
       this.stack[this.stack.length - 1] = map2;
     } else
-      yield* this.lineEnd(scalar);
+      yield* this.lineEnd(scalar2);
   }
-  *blockScalar(scalar) {
+  *blockScalar(scalar2) {
     switch (this.type) {
       case "space":
       case "comment":
       case "newline":
-        scalar.props.push(this.sourceToken);
+        scalar2.props.push(this.sourceToken);
         return;
       case "scalar":
-        scalar.source = this.source;
+        scalar2.source = this.source;
         this.atNewLine = true;
         this.indent = 0;
         if (this.onNewLine) {
@@ -7009,7 +7066,7 @@ function hex(buffer) {
 
 // src/types/identity.ts
 function parseDocumentIdentity(value) {
-  if (!isRecord(value)) return null;
+  if (!isRecord2(value)) return null;
   const documentId = scalarString(value.documentId);
   const version = scalarString(value.version);
   const pageKey = scalarString(value.pageKey);
@@ -7036,7 +7093,7 @@ function legacyDocumentIdentity(localPath, remotePath) {
 }
 function migrateLegacyFrontmatter(frontmatter) {
   const source = frontmatter ?? {};
-  const wiki = isRecord(source.wiki) ? source.wiki : {};
+  const wiki = isRecord2(source.wiki) ? source.wiki : {};
   const meta = {};
   const path = firstScalar(wiki.path, source.wikiPath);
   const locale = firstScalar(wiki.locale, source.wikiLocale);
@@ -7045,6 +7102,10 @@ function migrateLegacyFrontmatter(frontmatter) {
   const documentId = firstScalar(wiki.documentId);
   const version = firstScalar(wiki.version);
   const pageKey = firstScalar(wiki.pageKey);
+  const owner = firstScalar(wiki.owner, wiki.pageOwner, source.wikiOwner);
+  const languageOwner = firstScalar(wiki.languageOwner, wiki.localeOwner, source.wikiLanguageOwner);
+  const reviewStatus = firstScalar(wiki.reviewStatus, source.wikiReviewStatus);
+  const localeOwners = stringMap(wiki.localeOwners);
   const publishState = firstScalar(wiki.publishState, wiki.status, source.wikiPublishState, source.wikiStatus) ?? publishFlag(source.wikiPublished);
   const tags = firstList(wiki.tags) ?? firstList(source.wikiTags) ?? firstList(source.tags);
   if (path) meta.path = path;
@@ -7055,6 +7116,10 @@ function migrateLegacyFrontmatter(frontmatter) {
   if (version) meta.version = version;
   if (pageKey) meta.pageKey = pageKey;
   if (publishState) meta.publishState = publishState;
+  if (owner) meta.owner = owner;
+  if (languageOwner) meta.languageOwner = languageOwner;
+  if (localeOwners) meta.localeOwners = localeOwners;
+  if (reviewStatus) meta.reviewStatus = reviewStatus;
   if (tags) meta.tags = tags;
   return meta;
 }
@@ -7091,7 +7156,16 @@ function scalarString(value) {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return void 0;
 }
-function isRecord(value) {
+function stringMap(value) {
+  if (!isRecord2(value)) return void 0;
+  const result = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const text = scalarString(entry);
+    if (key.trim() && text) result[key.trim()] = text;
+  }
+  return Object.keys(result).length > 0 ? result : void 0;
+}
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -7131,7 +7205,8 @@ var DEFAULT_SETTINGS = {
   locale: "",
   publishState: "published",
   assetFolder: "attachments",
-  queueServerRender: true
+  queueServerRender: true,
+  requireReviewBeforeVersionPublish: false
 };
 var SCHEMA_VERSION = 1;
 
@@ -7146,6 +7221,9 @@ var ALLOWED_STATUS_TRANSITIONS = {
   deprecated: ["maintenance", "archived"],
   archived: ["deprecated"]
 };
+
+// src/types/collaboration.ts
+var REVIEW_STATUSES = ["draft", "pending-review", "approved", "rejected", "published"];
 
 // src/content/links.ts
 function pageLinkFromFrontmatter(frontmatter, destPath, destBasename, fallbackLocale, heading2) {
@@ -7305,7 +7383,7 @@ function parseMappingConfig(text) {
     throw new Error(`wiki-sync config YAML \u65E0\u6CD5\u89E3\u6790\uFF1A${message}`);
   }
   if (raw == null) return { ...DEFAULT_MAPPING_CONFIG, strategy: "same" };
-  if (!isRecord2(raw)) throw new Error("wiki-sync config \u5FC5\u987B\u662F\u6620\u5C04");
+  if (!isRecord3(raw)) throw new Error("wiki-sync config \u5FC5\u987B\u662F\u6620\u5C04");
   const siteId = optionalString(raw.siteId) ?? optionalString(raw.site);
   const defaultLocale = optionalString(raw.defaultLocale) ?? optionalString(raw.locale);
   const defaultVersion = optionalScalar(raw.defaultVersion) ?? optionalScalar(raw.version);
@@ -7327,7 +7405,7 @@ function readDocuments(value) {
   return value.map((item, index) => readDocument(item, index));
 }
 function readDocument(value, index) {
-  if (!isRecord2(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u4E2A documents \u9879\u4E0D\u662F\u6620\u5C04`);
+  if (!isRecord3(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u4E2A documents \u9879\u4E0D\u662F\u6620\u5C04`);
   const localRoot = optionalString(value.localRoot);
   if (!localRoot) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u4E2A documents \u9879\u7F3A\u5C11 localRoot`);
   const document2 = { localRoot };
@@ -7350,7 +7428,7 @@ function readRules(value) {
   return value.map((item, index) => readRule(item, index));
 }
 function readRule(value, index) {
-  if (!isRecord2(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u4E0D\u662F\u6620\u5C04`);
+  if (!isRecord3(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u4E0D\u662F\u6620\u5C04`);
   const match = optionalString(value.match);
   if (!match) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u7F3A\u5C11 match`);
   if (value.strategy == null) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u7F3A\u5C11 strategy`);
@@ -7389,7 +7467,7 @@ function optionalScalar(value) {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return optionalString(value);
 }
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -7655,7 +7733,8 @@ var SETTING_KEYS = [
   "locale",
   "publishState",
   "assetFolder",
-  "queueServerRender"
+  "queueServerRender",
+  "requireReviewBeforeVersionPublish"
 ];
 function renderWikiSettings(container, plugin) {
   container.empty();
@@ -7688,6 +7767,12 @@ function renderWikiSettings(container, plugin) {
   new import_obsidian2.Setting(container).setName("\u6392\u961F\u670D\u52A1\u5668\u6E32\u67D3").setDesc("\u4FDD\u5B58\u540E\u8BF7\u6C42 Wiki.js \u7528\u5B98\u65B9 Markdown \u7BA1\u9053\u91CD\u6E32\u67D3\u3002\u670D\u52A1\u5668\u6CA1\u6709 Puppeteer \u65F6\u4F1A\u4FDD\u6301\u63D2\u4EF6\u751F\u6210\u7684 HTML\u3002").addToggle(
     (toggle) => toggle.setValue(plugin.settings.queueServerRender).onChange(async (value) => {
       plugin.settings.queueServerRender = value;
+      await plugin.persist();
+    })
+  );
+  new import_obsidian2.Setting(container).setName("\u7248\u672C\u53D1\u5E03\u524D\u9700\u8981\u5BA1\u6838").setDesc("\u4EC5\u5F71\u54CD\u6309\u7248\u672C\u6279\u91CF\u53D1\u5E03\u3002\u666E\u901A wikiPath \u540C\u6B65\u4ECD\u7136\u53EF\u4EE5\u76F4\u63A5\u63A8\u9001\u3002\u5BA1\u6838\u901A\u8FC7\u540E\u624D\u5141\u8BB8\u53D1\u5E03\uFF1B\u4E0D\u8981\u6C42\u8D70 Git \u6216 Pull Request\u3002").addToggle(
+    (toggle) => toggle.setValue(plugin.settings.requireReviewBeforeVersionPublish).onChange(async (value) => {
+      plugin.settings.requireReviewBeforeVersionPublish = value;
       await plugin.persist();
     })
   );
@@ -7772,6 +7857,11 @@ var WikiSyncSettingTab = class extends import_obsidian2.PluginSettingTab {
         name: "\u6392\u961F\u670D\u52A1\u5668\u6E32\u67D3",
         desc: "\u4FDD\u5B58\u540E\u8BF7\u6C42 Wiki.js \u7528\u5B98\u65B9 Markdown \u7BA1\u9053\u91CD\u6E32\u67D3\u3002",
         control: { type: "toggle", key: "queueServerRender" }
+      },
+      {
+        name: "\u7248\u672C\u53D1\u5E03\u524D\u9700\u8981\u5BA1\u6838",
+        desc: "\u4EC5\u5F71\u54CD\u6309\u7248\u672C\u6279\u91CF\u53D1\u5E03\uFF0C\u4E0D\u8981\u6C42\u8D70 Git\u3002",
+        control: { type: "toggle", key: "requireReviewBeforeVersionPublish" }
       },
       {
         name: "\u6D4B\u8BD5\u8FDE\u63A5",
@@ -7934,6 +8024,9 @@ function assignSetting(settings, key, value) {
       break;
     case "queueServerRender":
       settings.queueServerRender = Boolean(value);
+      break;
+    case "requireReviewBeforeVersionPublish":
+      settings.requireReviewBeforeVersionPublish = Boolean(value);
       break;
   }
 }
@@ -10681,7 +10774,7 @@ function migrateStoredData(raw) {
   if (raw == null) {
     return { data: emptyData(), changed: false };
   }
-  if (!isRecord3(raw)) {
+  if (!isRecord4(raw)) {
     return { data: emptyData(), changed: true };
   }
   const version = raw.schemaVersion;
@@ -10711,7 +10804,7 @@ function emptyData() {
   };
 }
 function mergeSettings(raw) {
-  const source = isRecord3(raw) ? raw : {};
+  const source = isRecord4(raw) ? raw : {};
   return {
     ...DEFAULT_SETTINGS,
     ...pickSettings(source)
@@ -10726,11 +10819,14 @@ function pickSettings(source) {
   if (source.publishState === "draft" || source.publishState === "published") settings.publishState = source.publishState;
   if (typeof source.assetFolder === "string") settings.assetFolder = source.assetFolder;
   if (typeof source.queueServerRender === "boolean") settings.queueServerRender = source.queueServerRender;
+  if (typeof source.requireReviewBeforeVersionPublish === "boolean") {
+    settings.requireReviewBeforeVersionPublish = source.requireReviewBeforeVersionPublish;
+  }
   return settings;
 }
 function migrateRecords(raw) {
   if (raw == null) return { records: {}, changed: false };
-  if (!isRecord3(raw)) return { records: {}, changed: true };
+  if (!isRecord4(raw)) return { records: {}, changed: true };
   const records = {};
   let changed = false;
   for (const [key, value] of Object.entries(raw)) {
@@ -10745,7 +10841,7 @@ function migrateRecords(raw) {
   return { records, changed };
 }
 function upgradeRecord(key, value) {
-  if (!isRecord3(value)) return null;
+  if (!isRecord4(value)) return null;
   if (isCurrentRecord(value)) return { record: value, changed: false };
   const localPath = typeof value.localPath === "string" ? value.localPath : key;
   const remotePath = typeof value.remotePath === "string" ? value.remotePath : typeof value.wikiPath === "string" ? value.wikiPath : "";
@@ -10774,10 +10870,10 @@ function isCurrentRecord(value) {
   return parseDocumentIdentity(value.identity) !== null && typeof value.localPath === "string" && typeof value.remotePath === "string" && typeof value.lastSyncedLocalHash === "string" && typeof value.lastSyncedRemoteHash === "string" && typeof value.lastSyncedAt === "number" && isStatus(value.status) && !("wikiPath" in value) && !("pageId" in value) && !("contentHash" in value) && !("lastSyncTime" in value);
 }
 function copyAssets(raw) {
-  if (!isRecord3(raw)) return {};
+  if (!isRecord4(raw)) return {};
   const assets = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (isRecord3(value)) assets[key] = value;
+    if (isRecord4(value)) assets[key] = value;
   }
   return assets;
 }
@@ -10785,16 +10881,22 @@ function migrateHistory(raw) {
   if (raw == null) return { changed: false };
   if (!Array.isArray(raw)) return { entries: [], changed: true };
   const entries = [];
+  let stripped = false;
   for (const item of raw) {
-    if (!isRecord3(item) || typeof item.at !== "number" || typeof item.localPath !== "string" || typeof item.action !== "string") {
+    if (!isRecord4(item) || typeof item.at !== "number" || typeof item.localPath !== "string" || typeof item.action !== "string") {
       continue;
     }
     const entry = { at: item.at, localPath: item.localPath, action: item.action };
     if (typeof item.message === "string") entry.message = item.message;
+    if (isRecord4(item.operator) && Object.keys(item.operator).some((key) => /token|password|secret|authorization|apikey|api_key/i.test(key))) {
+      stripped = true;
+    }
+    const operator = sanitizeOperator(item.operator);
+    if (operator) entry.operator = operator;
     entries.push(entry);
   }
-  if (entries.length === raw.length) return { entries: raw, changed: false };
-  return { entries, changed: true };
+  if (entries.length !== raw.length || stripped) return { entries, changed: true };
+  return { entries, changed: false };
 }
 function normalizeStatus(value) {
   return isStatus(value) ? value : "error";
@@ -10808,7 +10910,7 @@ function firstString(...values) {
   }
   return void 0;
 }
-function isRecord3(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -10822,7 +10924,7 @@ function parseDocumentManifest(text, fallbackId = "") {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`\u6587\u6863\u6E05\u5355 YAML \u65E0\u6CD5\u89E3\u6790\uFF1A${message}`);
   }
-  if (!isRecord4(raw)) throw new Error("\u6587\u6863\u6E05\u5355\u5FC5\u987B\u662F\u6620\u5C04");
+  if (!isRecord5(raw)) throw new Error("\u6587\u6863\u6E05\u5355\u5FC5\u987B\u662F\u6620\u5C04");
   const documentId = optionalString2(raw.documentId) ?? optionalString2(raw.id) ?? fallbackId.trim();
   if (!documentId) throw new Error("\u6587\u6863\u6E05\u5355\u7F3A\u5C11 documentId");
   const locales = stringList2(raw.locales);
@@ -10843,8 +10945,12 @@ function parseDocumentManifest(text, fallbackId = "") {
   };
   const title = optionalString2(raw.title);
   const sourceLocale = optionalString2(raw.sourceLocale) ?? optionalString2(raw.defaultLocale);
+  const owner = optionalString2(raw.owner);
+  const localeOwners = stringOwnerMap(raw.localeOwners);
   if (title) manifest.title = title;
   if (sourceLocale) manifest.sourceLocale = sourceLocale;
+  if (owner) manifest.owner = owner;
+  if (localeOwners) manifest.localeOwners = localeOwners;
   if (defaultVersion) manifest.defaultVersion = defaultVersion;
   if (pendingDefaultVersion) manifest.pendingDefaultVersion = pendingDefaultVersion;
   return manifest;
@@ -10858,6 +10964,8 @@ function stringifyDocumentManifest(manifest) {
   if (manifest.defaultVersion) payload.defaultVersion = manifest.defaultVersion;
   if (manifest.pendingDefaultVersion) payload.pendingDefaultVersion = manifest.pendingDefaultVersion;
   if (manifest.sourceLocale) payload.sourceLocale = manifest.sourceLocale;
+  if (manifest.owner) payload.owner = manifest.owner;
+  if (manifest.localeOwners) payload.localeOwners = manifest.localeOwners;
   payload.locales = manifest.locales;
   payload.versions = manifest.versions.map(versionPayload);
   return stringify3(payload);
@@ -10921,6 +11029,7 @@ function localeStatePayload(state) {
   if (state.sourceLocale) payload.sourceLocale = state.sourceLocale;
   if (state.publishedAt != null) payload.publishedAt = state.publishedAt;
   if (state.lastError) payload.lastError = state.lastError;
+  if (state.owner) payload.owner = state.owner;
   return payload;
 }
 function pageLocalePayload(item) {
@@ -10945,7 +11054,7 @@ function readVersions(value, fallbackLocales) {
   return versions;
 }
 function readVersion(value, index, fallbackLocales) {
-  if (!isRecord4(value)) throw new Error(`\u6587\u6863\u6E05\u5355\u7B2C ${index + 1} \u4E2A\u7248\u672C\u4E0D\u662F\u6620\u5C04`);
+  if (!isRecord5(value)) throw new Error(`\u6587\u6863\u6E05\u5355\u7B2C ${index + 1} \u4E2A\u7248\u672C\u4E0D\u662F\u6620\u5C04`);
   const id = optionalScalar2(value.id) ?? optionalScalar2(value.version);
   if (!id) throw new Error(`\u6587\u6863\u6E05\u5355\u7B2C ${index + 1} \u4E2A\u7248\u672C\u7F3A\u5C11 id`);
   const status = readStatus(value.status, index);
@@ -10970,7 +11079,7 @@ function readLocaleStates(value, fallbackLocales) {
   if (value == null) {
     return Object.fromEntries(fallbackLocales.map((locale) => [locale, emptyLocaleState(locale)]));
   }
-  if (!isRecord4(value)) throw new Error("\u7248\u672C\u7684 locales \u5FC5\u987B\u662F\u6620\u5C04");
+  if (!isRecord5(value)) throw new Error("\u7248\u672C\u7684 locales \u5FC5\u987B\u662F\u6620\u5C04");
   const result = {};
   for (const [locale, raw] of Object.entries(value)) {
     const code = locale.trim();
@@ -10979,7 +11088,7 @@ function readLocaleStates(value, fallbackLocales) {
       result[code] = emptyLocaleState(code);
       continue;
     }
-    if (!isRecord4(raw)) throw new Error(`\u7248\u672C\u8BED\u8A00 ${code} \u5FC5\u987B\u662F\u6620\u5C04`);
+    if (!isRecord5(raw)) throw new Error(`\u7248\u672C\u8BED\u8A00 ${code} \u5FC5\u987B\u662F\u6620\u5C04`);
     const state = {
       locale: code,
       stale: Boolean(raw.stale),
@@ -10995,6 +11104,8 @@ function readLocaleStates(value, fallbackLocales) {
     if (staleSince != null) state.staleSince = staleSince;
     if (publishedAt != null) state.publishedAt = publishedAt;
     if (lastError) state.lastError = lastError;
+    const owner = optionalString2(raw.owner);
+    if (owner) state.owner = owner;
     result[code] = state;
   }
   return result;
@@ -11006,13 +11117,13 @@ function readPages(value, versionId) {
   if (value == null) return [];
   if (!Array.isArray(value)) throw new Error(`\u7248\u672C ${versionId} \u7684 pages \u5FC5\u987B\u662F\u5217\u8868`);
   return value.map((item, index) => {
-    if (!isRecord4(item)) throw new Error(`\u7248\u672C ${versionId} \u7B2C ${index + 1} \u4E2A\u9875\u9762\u4E0D\u662F\u6620\u5C04`);
+    if (!isRecord5(item)) throw new Error(`\u7248\u672C ${versionId} \u7B2C ${index + 1} \u4E2A\u9875\u9762\u4E0D\u662F\u6620\u5C04`);
     const pageKey = optionalString2(item.pageKey) ?? optionalString2(item.key);
     if (!pageKey) throw new Error(`\u7248\u672C ${versionId} \u7B2C ${index + 1} \u4E2A\u9875\u9762\u7F3A\u5C11 pageKey`);
-    if (!isRecord4(item.locales)) throw new Error(`\u9875\u9762 ${pageKey} \u7684 locales \u5FC5\u987B\u662F\u6620\u5C04`);
+    if (!isRecord5(item.locales)) throw new Error(`\u9875\u9762 ${pageKey} \u7684 locales \u5FC5\u987B\u662F\u6620\u5C04`);
     const locales = {};
     for (const [locale, raw] of Object.entries(item.locales)) {
-      if (!isRecord4(raw)) throw new Error(`\u9875\u9762 ${pageKey} \u7684\u8BED\u8A00 ${locale} \u5FC5\u987B\u662F\u6620\u5C04`);
+      if (!isRecord5(raw)) throw new Error(`\u9875\u9762 ${pageKey} \u7684\u8BED\u8A00 ${locale} \u5FC5\u987B\u662F\u6620\u5C04`);
       const localPath = optionalString2(raw.localPath);
       const remotePath = optionalString2(raw.remotePath);
       if (!localPath || !remotePath) {
@@ -11084,8 +11195,17 @@ function optionalNumber(value) {
 function normalizeLocal(path) {
   return path.replace(/\\/g, "/").replace(/^\/+/, "");
 }
-function isRecord4(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function stringOwnerMap(value) {
+  if (!isRecord5(value)) return void 0;
+  const result = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const owner = optionalString2(entry);
+    if (key.trim() && owner) result[key.trim()] = owner;
+  }
+  return Object.keys(result).length > 0 ? result : void 0;
 }
 
 // src/documents/status.ts
@@ -11120,7 +11240,7 @@ function splitMarkdownFrontmatter(markdown) {
 function applyWikiFrontmatter(markdown, patch) {
   const split = splitMarkdownFrontmatter(markdown);
   const data = { ...split.data ?? {} };
-  const wiki = isRecord5(data.wiki) ? { ...data.wiki } : {};
+  const wiki = isRecord6(data.wiki) ? { ...data.wiki } : {};
   if (patch.path != null) {
     wiki.path = patch.path;
     if (typeof data.wikiPath === "string") data.wikiPath = patch.path;
@@ -11149,7 +11269,7 @@ ${body}`;
 function readWikiMetaFromMarkdown(markdown) {
   return migrateLegacyFrontmatter(splitMarkdownFrontmatter(markdown).data);
 }
-function isRecord5(value) {
+function isRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -11716,6 +11836,212 @@ function collectVersionFilePaths(version, allMarkdown) {
   return [...files];
 }
 
+// src/collaboration/owners.ts
+function ownershipFromFrontmatter(frontmatter) {
+  const meta = migrateLegacyFrontmatter(frontmatter);
+  const ownership = {};
+  if (meta.owner) ownership.pageOwner = meta.owner;
+  if (meta.languageOwner) ownership.languageOwner = meta.languageOwner;
+  if (meta.localeOwners && Object.keys(meta.localeOwners).length > 0) ownership.localeOwners = { ...meta.localeOwners };
+  return ownership;
+}
+function resolveOwnership(ownership, locale, fallback) {
+  const pageOwner = firstText2(ownership?.pageOwner, fallback?.pageOwner);
+  const languageOwner = firstText2(
+    ownership?.languageOwner,
+    locale ? ownership?.localeOwners?.[locale] : void 0,
+    locale ? fallback?.localeOwners?.[locale] : void 0,
+    fallback?.languageOwner
+  );
+  const result = {};
+  if (pageOwner) result.pageOwner = pageOwner;
+  if (languageOwner) result.languageOwner = languageOwner;
+  return result;
+}
+function firstText2(...values) {
+  for (const value of values) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return void 0;
+}
+
+// src/collaboration/git-hooks.ts
+function gitIsRequiredToPublish(hook) {
+  return Boolean(hook?.enabled && hook.requireForPublish);
+}
+
+// src/collaboration/review.ts
+function parseReviewStatus(value, fallback = "draft") {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (REVIEW_STATUSES.includes(text)) return text;
+  return fallback;
+}
+function canPublishWithReview(input) {
+  if (gitIsRequiredToPublish(input.gitHook)) {
+    return { allowed: false, reason: "git-required" };
+  }
+  if (!input.requireReview) {
+    return { allowed: true, reason: "review-not-required" };
+  }
+  if (input.batch) {
+    if (input.batch.status === "approved") return { allowed: true, reason: "batch-approved" };
+    if (input.batch.status === "published") return { allowed: true, reason: "batch-already-published" };
+    return { allowed: false, reason: `batch-${input.batch.status}` };
+  }
+  if (input.reviewStatus === "approved") return { allowed: true, reason: "item-approved" };
+  return { allowed: false, reason: `item-${input.reviewStatus ?? "draft"}` };
+}
+function createReviewBatch(input) {
+  if (!input.id.trim()) throw new Error("\u5BA1\u6838\u6279\u6B21 id \u4E0D\u80FD\u4E3A\u7A7A");
+  if (input.items.length === 0) throw new Error("\u5BA1\u6838\u6279\u6B21\u6CA1\u6709\u9875\u9762");
+  const batch = {
+    id: input.id.trim(),
+    items: input.items.map((item) => ({
+      ...item,
+      reviewStatus: item.reviewStatus ?? "pending-review"
+    })),
+    status: "pending-review",
+    requestedAt: input.at ?? Date.now()
+  };
+  if (input.documentId) batch.documentId = input.documentId;
+  if (input.versionId) batch.versionId = input.versionId;
+  if (input.locales && input.locales.length > 0) batch.locales = input.locales;
+  if (input.requestedBy) batch.requestedBy = input.requestedBy;
+  return batch;
+}
+function decideReviewBatch(batch, decision, reviewer, comment, at) {
+  if (batch.status !== "pending-review") {
+    throw new Error(`\u6279\u6B21 ${batch.id} \u5F53\u524D\u662F ${batch.status}\uFF0C\u4E0D\u80FD\u518D\u5BA1\u6838`);
+  }
+  return {
+    ...batch,
+    status: decision,
+    reviewedBy: reviewer,
+    reviewedAt: at ?? Date.now(),
+    ...comment ? { comment } : {},
+    items: batch.items.map((item) => ({
+      ...item,
+      reviewStatus: decision
+    }))
+  };
+}
+function completeReviewedPublish(batch, succeeded, at) {
+  if (batch.status !== "approved" && batch.status !== "published") {
+    throw new Error(`\u6279\u6B21 ${batch.id} \u5C1A\u672A\u6279\u51C6\uFF0C\u4E0D\u80FD\u6807\u8BB0\u4E3A\u5DF2\u53D1\u5E03`);
+  }
+  if (!succeeded) return { ...batch, status: "approved" };
+  return {
+    ...batch,
+    status: "published",
+    reviewedAt: batch.reviewedAt ?? at ?? Date.now(),
+    items: batch.items.map((item) => ({ ...item, reviewStatus: "published" }))
+  };
+}
+
+// src/collaboration/review-vault.ts
+var REVIEW_DIR = ".wiki-sync/reviews";
+function parseReviewBatch(text, fallbackId = "") {
+  let raw;
+  try {
+    raw = parse(text);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`\u5BA1\u6838\u6279\u6B21 YAML \u65E0\u6CD5\u89E3\u6790\uFF1A${message}`);
+  }
+  if (!isRecord7(raw)) throw new Error("\u5BA1\u6838\u6279\u6B21\u5FC5\u987B\u662F\u6620\u5C04");
+  const id = optionalString3(raw.id) ?? fallbackId;
+  if (!id) throw new Error("\u5BA1\u6838\u6279\u6B21\u7F3A\u5C11 id");
+  if (!Array.isArray(raw.items) || raw.items.length === 0) throw new Error("\u5BA1\u6838\u6279\u6B21\u6CA1\u6709\u9875\u9762");
+  const status = parseReviewStatus(raw.status, "pending-review");
+  const batchStatus = status === "draft" ? "pending-review" : status;
+  const batch = {
+    id,
+    items: raw.items.map((item, index) => {
+      if (!isRecord7(item)) throw new Error(`\u5BA1\u6838\u6279\u6B21\u7B2C ${index + 1} \u9879\u4E0D\u662F\u6620\u5C04`);
+      const localPath = optionalString3(item.localPath);
+      if (!localPath) throw new Error(`\u5BA1\u6838\u6279\u6B21\u7B2C ${index + 1} \u9879\u7F3A\u5C11 localPath`);
+      const entry = {
+        localPath,
+        reviewStatus: parseReviewStatus(item.reviewStatus, "pending-review"),
+        ...optionalString3(item.pageKey) ? { pageKey: optionalString3(item.pageKey) } : {},
+        ...optionalString3(item.locale) ? { locale: optionalString3(item.locale) } : {},
+        ...optionalString3(item.owner) ? { owner: optionalString3(item.owner) } : {},
+        ...optionalString3(item.languageOwner) ? { languageOwner: optionalString3(item.languageOwner) } : {}
+      };
+      return entry;
+    }),
+    status: batchStatus,
+    requestedAt: typeof raw.requestedAt === "number" ? raw.requestedAt : 0
+  };
+  const documentId = optionalString3(raw.documentId);
+  const versionId = optionalString3(raw.versionId);
+  if (documentId) batch.documentId = documentId;
+  if (versionId) batch.versionId = versionId;
+  if (Array.isArray(raw.locales)) {
+    batch.locales = raw.locales.map((item) => optionalString3(item)).filter((item) => Boolean(item));
+  }
+  const requestedBy = parseOperator(raw.requestedBy);
+  const reviewedBy = parseOperator(raw.reviewedBy);
+  if (requestedBy) batch.requestedBy = requestedBy;
+  if (reviewedBy) batch.reviewedBy = reviewedBy;
+  if (typeof raw.reviewedAt === "number") batch.reviewedAt = raw.reviewedAt;
+  if (optionalString3(raw.comment)) batch.comment = optionalString3(raw.comment);
+  return batch;
+}
+function stringifyReviewBatch(batch) {
+  return stringify3({
+    id: batch.id,
+    ...batch.documentId ? { documentId: batch.documentId } : {},
+    ...batch.versionId ? { versionId: batch.versionId } : {},
+    ...batch.locales ? { locales: batch.locales } : {},
+    status: batch.status,
+    requestedAt: batch.requestedAt,
+    ...batch.reviewedAt != null ? { reviewedAt: batch.reviewedAt } : {},
+    ...batch.requestedBy ? { requestedBy: batch.requestedBy } : {},
+    ...batch.reviewedBy ? { reviewedBy: batch.reviewedBy } : {},
+    ...batch.comment ? { comment: batch.comment } : {},
+    items: batch.items
+  });
+}
+function reviewPathFor(id) {
+  const safe = id.trim().replace(/[\\/]/g, "-");
+  if (!safe) throw new Error("\u5BA1\u6838\u6279\u6B21 id \u4E0D\u80FD\u4E3A\u7A7A");
+  return `${REVIEW_DIR}/${safe}.yaml`;
+}
+async function loadReviewBatches(vault) {
+  const files = vault.listFiles ? await vault.listFiles() : [];
+  const paths = files.filter((path) => path.replace(/\\/g, "/").startsWith(`${REVIEW_DIR}/`) && /\.(ya?ml)$/i.test(path));
+  const batches = [];
+  for (const path of paths) {
+    const fallback = path.replace(/^.*\//, "").replace(/\.(ya?ml)$/i, "");
+    batches.push(parseReviewBatch(await vault.read(path), fallback));
+  }
+  return batches.sort((a, b) => b.requestedAt - a.requestedAt);
+}
+async function saveReviewBatch(vault, batch) {
+  if (vault.mkdir) {
+    try {
+      await vault.mkdir(REVIEW_DIR);
+    } catch {
+    }
+  }
+  const path = reviewPathFor(batch.id);
+  await vault.write(path, stringifyReviewBatch(batch));
+  return path;
+}
+function latestBatchFor(batches, documentId, versionId) {
+  return batches.find((batch) => batch.documentId === documentId && batch.versionId === versionId);
+}
+function optionalString3(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
+function isRecord7(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // src/ui/sync-view.ts
 var import_obsidian4 = require("obsidian");
 var SYNC_VIEW_TYPE = "wiki-sync-view";
@@ -11862,7 +12188,7 @@ var SyncView = class extends import_obsidian4.ItemView {
     });
     summary.createEl("div", {
       cls: "wiki-sync-muted",
-      text: `\u672A\u8BBE\u7F6E\u8DEF\u5F84\u800C\u8DF3\u8FC7 ${report.ignored} \u7BC7 \xB7 ${new Date(report.finishedAt).toLocaleString()}`
+      text: `\u672A\u8BBE\u7F6E\u8DEF\u5F84\u800C\u8DF3\u8FC7 ${report.ignored} \u7BC7 \xB7 ${new Date(report.finishedAt).toLocaleString()}${report.operator ? ` \xB7 \u64CD\u4F5C\u8005 ${report.operator.name}` : ""}`
     });
     const list2 = root.createEl("ul", { cls: "wiki-sync-log" });
     for (const item of report.items) {
@@ -11997,7 +12323,7 @@ var VersionView = class extends import_obsidian6.ItemView {
     root.createEl("h3", { text: "\u6280\u672F\u7248\u672C\u4E0E\u591A\u8BED\u8A00" });
     root.createEl("p", {
       cls: "wiki-sync-muted",
-      text: "\u6587\u6863\u6E05\u5355\u4FDD\u5B58\u5728\u5E93\u5185 .wiki-sync/documents/\uFF0C\u6309\u7248\u672C\u548C Wiki.js \u8BED\u8A00\u7BA1\u7406\u3002\u5F52\u6863\u4E0D\u4F1A\u5220\u9664\u5386\u53F2\u5185\u5BB9\uFF1B\u8BBE\u4E3A\u9ED8\u8BA4\u7248\u672C\u53EA\u4F1A\u5728\u53D1\u5E03\u6210\u529F\u540E\u751F\u6548\u3002"
+      text: "\u6587\u6863\u6E05\u5355\u4FDD\u5B58\u5728\u5E93\u5185 .wiki-sync/documents/\uFF0C\u6309\u7248\u672C\u548C Wiki.js \u8BED\u8A00\u7BA1\u7406\u3002\u5F52\u6863\u4E0D\u4F1A\u5220\u9664\u5386\u53F2\u5185\u5BB9\uFF1B\u8BBE\u4E3A\u9ED8\u8BA4\u7248\u672C\u53EA\u4F1A\u5728\u53D1\u5E03\u6210\u529F\u540E\u751F\u6548\u3002\u63A8\u8350\u6D41\u7A0B\u662F\uFF1A\u672C\u5730\u9884\u89C8 \u2192 \u4E2A\u4EBA\u4EE4\u724C\u63A8\u9001\u5230 Wiki.js \u8349\u7A3F \u2192 \u5BA1\u6838 \u2192 \u53D1\u5E03\u3002Git / PR \u53EA\u662F\u53EF\u9009\u6269\u5C55\uFF0C\u4E0D\u662F\u53D1\u5E03\u7684\u552F\u4E00\u8DEF\u5F84\u3002"
     });
     const actions = root.createDiv({ cls: "wiki-sync-actions" });
     this.button(actions, "\u5237\u65B0", () => this.plugin.refreshDocuments().then(() => this.render()));
@@ -12064,7 +12390,21 @@ var VersionView = class extends import_obsidian6.ItemView {
         });
         tr.createEl("td", { text: String(pageCount) });
       }
+      const latest = this.plugin.reviewBatches.find(
+        (batch) => batch.documentId === manifest.documentId && batch.versionId === version.id
+      );
+      if (latest) {
+        box.createEl("p", {
+          cls: "wiki-sync-muted",
+          text: `\u5BA1\u6838\uFF1A${reviewLabel(latest.status)} \xB7 \u63D0\u4EA4\u4EBA ${latest.requestedBy?.name ?? "\u672A\u77E5"}${latest.reviewedBy ? ` \xB7 \u5BA1\u6838\u4EBA ${latest.reviewedBy.name}` : ""}`
+        });
+      }
       const row = box.createDiv({ cls: "wiki-sync-actions" });
+      this.button(row, "\u63D0\u4EA4\u5BA1\u6838", () => this.plugin.submitVersionReview(manifest.documentId, version.id));
+      if (latest?.status === "pending-review") {
+        this.button(row, "\u6279\u51C6", () => this.plugin.decideVersionReview(latest.id, "approved"));
+        this.button(row, "\u9A73\u56DE", () => this.plugin.decideVersionReview(latest.id, "rejected"));
+      }
       this.button(row, "\u53D1\u5E03\u6B64\u7248\u672C", () => this.promptPublish(manifest, version.id));
       this.button(row, "\u66F4\u6539\u72B6\u6001", () => this.promptStatus(manifest.documentId, version.id, version.status));
     }
@@ -12188,6 +12528,20 @@ function publishLabel(status) {
 function unique5(values) {
   return [...new Set(values.filter(Boolean))];
 }
+function reviewLabel(status) {
+  switch (status) {
+    case "pending-review":
+      return "\u5F85\u5BA1\u6838";
+    case "approved":
+      return "\u5DF2\u6279\u51C6";
+    case "rejected":
+      return "\u5DF2\u9A73\u56DE";
+    case "published":
+      return "\u5DF2\u53D1\u5E03";
+    default:
+      return status;
+  }
+}
 
 // src/main.ts
 var WikiSyncPlugin = class extends import_obsidian7.Plugin {
@@ -12201,6 +12555,8 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     this.lastConversionPreview = null;
     this.documentManifests = [];
     this.lastVersionOutcome = null;
+    this.reviewBatches = [];
+    this.lastOperator = null;
     this.syncing = false;
     this.tokenWrite = Promise.resolve();
     /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
@@ -12484,6 +12840,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
         assets: this.assets,
         persist: () => this.persist()
       }, files);
+      this.lastReport = await this.recordSyncOperator(this.lastReport);
       await this.persist();
       const report = this.lastReport;
       await this.touchTranslationsFromReport(report);
@@ -12515,6 +12872,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
   }
   async refreshDocuments() {
     this.documentManifests = await loadDocumentManifests(this.documentVault());
+    await this.refreshReviews();
     this.refreshVersionView();
     return this.documentManifests;
   }
@@ -12611,6 +12969,13 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       if (file instanceof import_obsidian7.TFile) files.push(file);
     }
     if (files.length === 0) throw new Error(`\u7248\u672C ${versionId} \u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u7B14\u8BB0`);
+    const reviewGate = canPublishWithReview({
+      requireReview: this.settings.requireReviewBeforeVersionPublish,
+      batch: latestBatchFor(this.reviewBatches, documentId.trim(), versionId.trim())
+    });
+    if (!reviewGate.allowed) {
+      throw new Error("\u8BE5\u7248\u672C\u5C1A\u672A\u5BA1\u6838\u901A\u8FC7\uFF0C\u4E0D\u80FD\u53D1\u5E03\u3002\u53EF\u5148\u5728\u7248\u672C\u7BA1\u7406\u91CC\u63D0\u4EA4\u5E76\u6279\u51C6\u5BA1\u6838\u3002\u666E\u901A\u7B14\u8BB0\u540C\u6B65\u4E0D\u8981\u6C42\u5BA1\u6838\uFF0C\u4E5F\u4E0D\u8981\u6C42\u8D70 Git\u3002");
+    }
     this.syncing = true;
     const notice = new import_obsidian7.Notice(`\u6B63\u5728\u53D1\u5E03 ${documentId} ${versionId}\u2026`, 0);
     try {
@@ -12619,7 +12984,7 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
         assets: this.assets,
         persist: () => this.persist()
       }, files);
-      this.lastReport = report;
+      this.lastReport = await this.recordSyncOperator(report);
       await this.persist();
       const outcome = applyVersionPublishResult(loaded.manifest, {
         versionId: versionId.trim(),
@@ -12630,6 +12995,12 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
       });
       await saveDocumentManifest(vault, outcome.manifest);
       this.lastVersionOutcome = outcome;
+      const batch = latestBatchFor(this.reviewBatches, documentId.trim(), versionId.trim());
+      if (batch && (batch.status === "approved" || batch.status === "published")) {
+        const completed = completeReviewedPublish(batch, outcome.success);
+        await saveReviewBatch(vault, completed);
+        await this.refreshReviews();
+      }
       await this.refreshDocuments();
       notice.hide();
       new import_obsidian7.Notice(
@@ -12642,6 +13013,76 @@ var WikiSyncPlugin = class extends import_obsidian7.Plugin {
     } finally {
       this.syncing = false;
     }
+  }
+  async refreshReviews() {
+    this.reviewBatches = await loadReviewBatches(this.documentVault());
+    this.refreshVersionView();
+    return this.reviewBatches;
+  }
+  async resolveOperator() {
+    try {
+      const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
+      const operator = await client.whoamiProfile();
+      this.lastOperator = operator;
+      return operator;
+    } catch {
+      return this.lastOperator ?? void 0;
+    }
+  }
+  async recordSyncOperator(report) {
+    const next = attachOperatorToReport(report, await this.resolveOperator());
+    this.syncHistory = appendSyncHistory(this.syncHistory, historyEntriesFromReport(next));
+    this.lastOperator = next.operator ?? this.lastOperator;
+    return next;
+  }
+  async submitVersionReview(documentId, versionId) {
+    await this.refreshDocuments();
+    await this.refreshReviews();
+    const loaded = this.documentManifests.find((item) => item.manifest.documentId === documentId.trim());
+    if (!loaded) throw new Error(`\u627E\u4E0D\u5230\u6587\u6863 ${documentId}`);
+    const notes = notesForVersionPublish(loaded.manifest, versionId.trim());
+    if (notes.length === 0) throw new Error(`\u7248\u672C ${versionId} \u6CA1\u6709\u53EF\u5BA1\u6838\u7684\u7B14\u8BB0`);
+    const items = [];
+    for (const note of notes) {
+      const file = this.app.vault.getAbstractFileByPath(note.localPath);
+      const frontmatter = file instanceof import_obsidian7.TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await this.app.vault.read(file)) : void 0;
+      const ownership = resolveOwnership(
+        ownershipFromFrontmatter(frontmatter),
+        note.locale,
+        { pageOwner: loaded.manifest.owner, localeOwners: loaded.manifest.localeOwners }
+      );
+      items.push({
+        localPath: note.localPath,
+        pageKey: note.pageKey,
+        locale: note.locale,
+        owner: ownership.pageOwner,
+        languageOwner: ownership.languageOwner
+      });
+    }
+    const batch = createReviewBatch({
+      id: `${documentId.trim()}-${versionId.trim()}-${Date.now()}`,
+      documentId: documentId.trim(),
+      versionId: versionId.trim(),
+      locales: [...new Set(notes.map((note) => note.locale))],
+      items,
+      requestedBy: await this.resolveOperator()
+    });
+    await saveReviewBatch(this.documentVault(), batch);
+    await this.refreshReviews();
+    new import_obsidian7.Notice(`\u5DF2\u63D0\u4EA4 ${documentId} ${versionId} \u5BA1\u6838\uFF0C\u5171 ${items.length} \u7BC7`);
+    return batch;
+  }
+  async decideVersionReview(batchId, decision, comment) {
+    await this.refreshReviews();
+    const current = this.reviewBatches.find((batch) => batch.id === batchId);
+    if (!current) throw new Error(`\u627E\u4E0D\u5230\u5BA1\u6838\u6279\u6B21 ${batchId}`);
+    const reviewer = await this.resolveOperator();
+    if (!reviewer) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u5BA1\u6838\u4EBA\u3002\u8BF7\u5148\u7528\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C\u6D4B\u8BD5\u8FDE\u63A5\u3002");
+    const next = decideReviewBatch(current, decision, reviewer, comment);
+    await saveReviewBatch(this.documentVault(), next);
+    await this.refreshReviews();
+    new import_obsidian7.Notice(decision === "approved" ? `\u5DF2\u6279\u51C6 ${batchId}\uFF0C\u53EF\u4EE5\u53D1\u5E03` : `\u5DF2\u9A73\u56DE ${batchId}`);
+    return next;
   }
   async touchTranslationsFromReport(report) {
     const updated = report.items.filter((item) => item.action === "created" || item.action === "updated");

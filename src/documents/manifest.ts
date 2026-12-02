@@ -47,8 +47,12 @@ export function parseDocumentManifest(text: string, fallbackId = ""): DocumentMa
   };
   const title = optionalString(raw.title);
   const sourceLocale = optionalString(raw.sourceLocale) ?? optionalString(raw.defaultLocale);
+  const owner = optionalString(raw.owner);
+  const localeOwners = stringOwnerMap(raw.localeOwners);
   if (title) manifest.title = title;
   if (sourceLocale) manifest.sourceLocale = sourceLocale;
+  if (owner) manifest.owner = owner;
+  if (localeOwners) manifest.localeOwners = localeOwners;
   if (defaultVersion) manifest.defaultVersion = defaultVersion;
   if (pendingDefaultVersion) manifest.pendingDefaultVersion = pendingDefaultVersion;
   return manifest;
@@ -63,6 +67,8 @@ export function stringifyDocumentManifest(manifest: DocumentManifest): string {
   if (manifest.defaultVersion) payload.defaultVersion = manifest.defaultVersion;
   if (manifest.pendingDefaultVersion) payload.pendingDefaultVersion = manifest.pendingDefaultVersion;
   if (manifest.sourceLocale) payload.sourceLocale = manifest.sourceLocale;
+  if (manifest.owner) payload.owner = manifest.owner;
+  if (manifest.localeOwners) payload.localeOwners = manifest.localeOwners;
   payload.locales = manifest.locales;
   payload.versions = manifest.versions.map(versionPayload);
   return stringify(payload);
@@ -138,6 +144,7 @@ function localeStatePayload(state: VersionLocaleState): Record<string, unknown> 
   if (state.sourceLocale) payload.sourceLocale = state.sourceLocale;
   if (state.publishedAt != null) payload.publishedAt = state.publishedAt;
   if (state.lastError) payload.lastError = state.lastError;
+  if (state.owner) payload.owner = state.owner;
   return payload;
 }
 
@@ -216,6 +223,8 @@ function readLocaleStates(value: unknown, fallbackLocales: string[]): Record<str
     if (staleSince != null) state.staleSince = staleSince;
     if (publishedAt != null) state.publishedAt = publishedAt;
     if (lastError) state.lastError = lastError;
+    const owner = optionalString(raw.owner);
+    if (owner) state.owner = owner;
     result[code] = state;
   }
   return result;
@@ -319,4 +328,14 @@ function normalizeLocal(path: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringOwnerMap(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const owner = optionalString(entry);
+    if (key.trim() && owner) result[key.trim()] = owner;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }

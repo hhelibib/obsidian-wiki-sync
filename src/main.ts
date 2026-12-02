@@ -29,6 +29,22 @@ import {
   type LoadedDocumentManifest,
   type VersionPublishOutcome,
 } from "./documents";
+import {
+  appendSyncHistory,
+  attachOperatorToReport,
+  canPublishWithReview,
+  completeReviewedPublish,
+  createReviewBatch,
+  decideReviewBatch,
+  historyEntriesFromReport,
+  latestBatchFor,
+  loadReviewBatches,
+  ownershipFromFrontmatter,
+  resolveOwnership,
+  saveReviewBatch,
+  type ReviewBatch,
+  type SyncOperator,
+} from "./collaboration";
 import { DEFAULT_SETTINGS, SCHEMA_VERSION, VERSION_STATUSES, type StoredData, type SyncReport, type VersionStatus, type WikiSyncSettings } from "./types";
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
 import { VERSION_VIEW_TYPE, VersionView } from "./ui/version-view";
@@ -43,6 +59,8 @@ export default class WikiSyncPlugin extends Plugin {
   lastConversionPreview: ConversionPreviewResult | null = null;
   documentManifests: LoadedDocumentManifest[] = [];
   lastVersionOutcome: VersionPublishOutcome | null = null;
+  reviewBatches: ReviewBatch[] = [];
+  lastOperator: SyncOperator | null = null;
   private syncing = false;
   private tokenWrite: Promise<void> = Promise.resolve();
   /** True once the in-memory token is backed by SecretStorage, so saveData() can omit it. */
@@ -347,6 +365,7 @@ export default class WikiSyncPlugin extends Plugin {
         assets: this.assets,
         persist: () => this.persist(),
       }, files);
+      this.lastReport = await this.recordSyncOperator(this.lastReport);
       await this.persist();
       const report = this.lastReport;
       await this.touchTranslationsFromReport(report);
@@ -382,6 +401,7 @@ export default class WikiSyncPlugin extends Plugin {
 
   async refreshDocuments(): Promise<LoadedDocumentManifest[]> {
     this.documentManifests = await loadDocumentManifests(this.documentVault());
+    await this.refreshReviews();
     this.refreshVersionView();
     return this.documentManifests;
   }
@@ -496,6 +516,13 @@ export default class WikiSyncPlugin extends Plugin {
       if (file instanceof TFile) files.push(file);
     }
     if (files.length === 0) throw new Error(`版本 ${versionId} 没有可发布的笔记`);
+    const reviewGate = canPublishWithReview({
+      requireReview: this.settings.requireReviewBeforeVersionPublish,
+      batch: latestBatchFor(this.reviewBatches, documentId.trim(), versionId.trim()),
+    });
+    if (!reviewGate.allowed) {
+      throw new Error("该版本尚未审核通过，不能发布。可先在版本管理里提交并批准审核。普通笔记同步不要求审核，也不要求走 Git。");
+    }
 
     this.syncing = true;
     const notice = new Notice(`正在发布 ${documentId} ${versionId}…`, 0);
@@ -505,7 +532,7 @@ export default class WikiSyncPlugin extends Plugin {
         assets: this.assets,
         persist: () => this.persist(),
       }, files);
-      this.lastReport = report;
+      this.lastReport = await this.recordSyncOperator(report);
       await this.persist();
       const outcome = applyVersionPublishResult(loaded.manifest, {
         versionId: versionId.trim(),
@@ -516,6 +543,12 @@ export default class WikiSyncPlugin extends Plugin {
       });
       await saveDocumentManifest(vault, outcome.manifest);
       this.lastVersionOutcome = outcome;
+      const batch = latestBatchFor(this.reviewBatches, documentId.trim(), versionId.trim());
+      if (batch && (batch.status === "approved" || batch.status === "published")) {
+        const completed = completeReviewedPublish(batch, outcome.success);
+        await saveReviewBatch(vault, completed);
+        await this.refreshReviews();
+      }
       await this.refreshDocuments();
       notice.hide();
       new Notice(
@@ -530,6 +563,84 @@ export default class WikiSyncPlugin extends Plugin {
     } finally {
       this.syncing = false;
     }
+  }
+
+
+  async refreshReviews(): Promise<ReviewBatch[]> {
+    this.reviewBatches = await loadReviewBatches(this.documentVault());
+    this.refreshVersionView();
+    return this.reviewBatches;
+  }
+
+  private async resolveOperator(): Promise<SyncOperator | undefined> {
+    try {
+      const client = new WikiJsClient(this.settings.baseUrl, this.settings.apiToken);
+      const operator = await client.whoamiProfile();
+      this.lastOperator = operator;
+      return operator;
+    } catch {
+      return this.lastOperator ?? undefined;
+    }
+  }
+
+  private async recordSyncOperator(report: SyncReport): Promise<SyncReport> {
+    const next = attachOperatorToReport(report, await this.resolveOperator());
+    this.syncHistory = appendSyncHistory(this.syncHistory, historyEntriesFromReport(next));
+    this.lastOperator = next.operator ?? this.lastOperator;
+    return next;
+  }
+
+  async submitVersionReview(documentId: string, versionId: string): Promise<ReviewBatch> {
+    await this.refreshDocuments();
+    await this.refreshReviews();
+    const loaded = this.documentManifests.find((item) => item.manifest.documentId === documentId.trim());
+    if (!loaded) throw new Error(`找不到文档 ${documentId}`);
+    const notes = notesForVersionPublish(loaded.manifest, versionId.trim());
+    if (notes.length === 0) throw new Error(`版本 ${versionId} 没有可审核的笔记`);
+    const items = [];
+    for (const note of notes) {
+      const file = this.app.vault.getAbstractFileByPath(note.localPath);
+      const frontmatter = file instanceof TFile
+        ? (this.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await this.app.vault.read(file)))
+        : undefined;
+      const ownership = resolveOwnership(
+        ownershipFromFrontmatter(frontmatter as Record<string, unknown> | undefined),
+        note.locale,
+        { pageOwner: loaded.manifest.owner, localeOwners: loaded.manifest.localeOwners },
+      );
+      items.push({
+        localPath: note.localPath,
+        pageKey: note.pageKey,
+        locale: note.locale,
+        owner: ownership.pageOwner,
+        languageOwner: ownership.languageOwner,
+      });
+    }
+    const batch = createReviewBatch({
+      id: `${documentId.trim()}-${versionId.trim()}-${Date.now()}`,
+      documentId: documentId.trim(),
+      versionId: versionId.trim(),
+      locales: [...new Set(notes.map((note) => note.locale))],
+      items,
+      requestedBy: await this.resolveOperator(),
+    });
+    await saveReviewBatch(this.documentVault(), batch);
+    await this.refreshReviews();
+    new Notice(`已提交 ${documentId} ${versionId} 审核，共 ${items.length} 篇`);
+    return batch;
+  }
+
+  async decideVersionReview(batchId: string, decision: "approved" | "rejected", comment?: string): Promise<ReviewBatch> {
+    await this.refreshReviews();
+    const current = this.reviewBatches.find((batch) => batch.id === batchId);
+    if (!current) throw new Error(`找不到审核批次 ${batchId}`);
+    const reviewer = await this.resolveOperator();
+    if (!reviewer) throw new Error("无法确认审核人。请先用个人访问令牌测试连接。");
+    const next = decideReviewBatch(current, decision, reviewer, comment);
+    await saveReviewBatch(this.documentVault(), next);
+    await this.refreshReviews();
+    new Notice(decision === "approved" ? `已批准 ${batchId}，可以发布` : `已驳回 ${batchId}`);
+    return next;
   }
 
   private async touchTranslationsFromReport(report: SyncReport): Promise<void> {

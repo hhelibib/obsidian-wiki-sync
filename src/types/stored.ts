@@ -1,3 +1,4 @@
+import type { SyncOperator } from "./collaboration";
 import type { DocumentIdentity } from "./identity";
 import type { SyncHistoryEntry } from "./sync";
 
@@ -9,6 +10,7 @@ export interface WikiSyncSettings {
   publishState: "published" | "draft";
   assetFolder: string;
   queueServerRender: boolean;
+  requireReviewBeforeVersionPublish: boolean;
 }
 
 export const DEFAULT_SETTINGS: WikiSyncSettings = {
@@ -19,6 +21,7 @@ export const DEFAULT_SETTINGS: WikiSyncSettings = {
   publishState: "published",
   assetFolder: "attachments",
   queueServerRender: true,
+  requireReviewBeforeVersionPublish: false,
 };
 
 export const SCHEMA_VERSION = 1;
@@ -37,6 +40,7 @@ export interface PageRecord {
   lastSyncedAt: number;
   status: PageSyncStatus;
   lastError?: string;
+  lastOperator?: SyncOperator;
 }
 
 export interface AssetRecord {

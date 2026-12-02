@@ -24,6 +24,7 @@ const SETTING_KEYS = [
   "publishState",
   "assetFolder",
   "queueServerRender",
+  "requireReviewBeforeVersionPublish",
 ] as const satisfies readonly (keyof WikiSyncSettings)[];
 
 type SettingKey = (typeof SETTING_KEYS)[number];
@@ -85,6 +86,17 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
     .addToggle((toggle) =>
       toggle.setValue(plugin.settings.queueServerRender).onChange(async (value) => {
         plugin.settings.queueServerRender = value;
+        await plugin.persist();
+      }),
+    );
+
+
+  new Setting(container)
+    .setName("版本发布前需要审核")
+    .setDesc("仅影响按版本批量发布。普通 wikiPath 同步仍然可以直接推送。审核通过后才允许发布；不要求走 Git 或 Pull Request。")
+    .addToggle((toggle) =>
+      toggle.setValue(plugin.settings.requireReviewBeforeVersionPublish).onChange(async (value) => {
+        plugin.settings.requireReviewBeforeVersionPublish = value;
         await plugin.persist();
       }),
     );
@@ -180,6 +192,11 @@ export class WikiSyncSettingTab extends PluginSettingTab {
         name: "排队服务器渲染",
         desc: "保存后请求 Wiki.js 用官方 Markdown 管道重渲染。",
         control: { type: "toggle", key: "queueServerRender" },
+      },
+      {
+        name: "版本发布前需要审核",
+        desc: "仅影响按版本批量发布，不要求走 Git。",
+        control: { type: "toggle", key: "requireReviewBeforeVersionPublish" },
       },
       {
         name: "测试连接",
@@ -358,6 +375,9 @@ function assignSetting(settings: WikiSyncSettings, key: SettingKey, value: unkno
       break;
     case "queueServerRender":
       settings.queueServerRender = Boolean(value);
+      break;
+    case "requireReviewBeforeVersionPublish":
+      settings.requireReviewBeforeVersionPublish = Boolean(value);
       break;
   }
 }

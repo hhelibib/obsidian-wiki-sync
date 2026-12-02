@@ -1,3 +1,5 @@
+import { parseOperator } from "../collaboration/operator";
+import type { SyncOperator } from "../types/collaboration";
 import type { WikiSite } from "./api-types";
 import { WikiHttpClient } from "./http-client";
 
@@ -5,9 +7,12 @@ export class SitesApi {
   constructor(private readonly http: WikiHttpClient) {}
 
   async whoami(): Promise<string> {
+    return (await this.whoamiProfile()).name;
+  }
+
+  async whoamiProfile(): Promise<SyncOperator> {
     const data = await this.http.request<Record<string, unknown>>("GET", "/_api/users/whoami");
-    const name = stringField(data, "name") || stringField(data, "email") || stringField(data, "id");
-    return name || "已认证";
+    return parseOperator(data) ?? { name: "已认证" };
   }
 
   async getSite(siteIdOrHostname: string): Promise<WikiSite> {

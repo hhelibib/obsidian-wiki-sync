@@ -173,7 +173,7 @@ export class SyncView extends ItemView {
     });
     summary.createEl("div", {
       cls: "wiki-sync-muted",
-      text: `未设置路径而跳过 ${report.ignored} 篇 · ${new Date(report.finishedAt).toLocaleString()}`,
+      text: `未设置路径而跳过 ${report.ignored} 篇 · ${new Date(report.finishedAt).toLocaleString()}${report.operator ? ` · 操作者 ${report.operator.name}` : ""}`,
     });
 
     const list = root.createEl("ul", { cls: "wiki-sync-log" });

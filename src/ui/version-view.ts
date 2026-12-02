@@ -48,7 +48,7 @@ export class VersionView extends ItemView {
     root.createEl("h3", { text: "技术版本与多语言" });
     root.createEl("p", {
       cls: "wiki-sync-muted",
-      text: "文档清单保存在库内 .wiki-sync/documents/，按版本和 Wiki.js 语言管理。归档不会删除历史内容；设为默认版本只会在发布成功后生效。",
+      text: "文档清单保存在库内 .wiki-sync/documents/，按版本和 Wiki.js 语言管理。归档不会删除历史内容；设为默认版本只会在发布成功后生效。推荐流程是：本地预览 → 个人令牌推送到 Wiki.js 草稿 → 审核 → 发布。Git / PR 只是可选扩展，不是发布的唯一路径。",
     });
 
     const actions = root.createDiv({ cls: "wiki-sync-actions" });
@@ -123,7 +123,21 @@ export class VersionView extends ItemView {
         tr.createEl("td", { text: String(pageCount) });
       }
 
+      const latest = this.plugin.reviewBatches.find(
+        (batch) => batch.documentId === manifest.documentId && batch.versionId === version.id,
+      );
+      if (latest) {
+        box.createEl("p", {
+          cls: "wiki-sync-muted",
+          text: `审核：${reviewLabel(latest.status)} · 提交人 ${latest.requestedBy?.name ?? "未知"}${latest.reviewedBy ? ` · 审核人 ${latest.reviewedBy.name}` : ""}`,
+        });
+      }
       const row = box.createDiv({ cls: "wiki-sync-actions" });
+      this.button(row, "提交审核", () => this.plugin.submitVersionReview(manifest.documentId, version.id));
+      if (latest?.status === "pending-review") {
+        this.button(row, "批准", () => this.plugin.decideVersionReview(latest.id, "approved"));
+        this.button(row, "驳回", () => this.plugin.decideVersionReview(latest.id, "rejected"));
+      }
       this.button(row, "发布此版本", () => this.promptPublish(manifest, version.id));
       this.button(row, "更改状态", () => this.promptStatus(manifest.documentId, version.id, version.status));
     }
@@ -258,4 +272,19 @@ function publishLabel(status: string | undefined): string {
 
 function unique(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))];
+}
+
+function reviewLabel(status: string): string {
+  switch (status) {
+    case "pending-review":
+      return "待审核";
+    case "approved":
+      return "已批准";
+    case "rejected":
+      return "已驳回";
+    case "published":
+      return "已发布";
+    default:
+      return status;
+  }
 }

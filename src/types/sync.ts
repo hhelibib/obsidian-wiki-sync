@@ -1,3 +1,5 @@
+import type { SyncOperator } from "./collaboration";
+
 import type { DocumentIdentity } from "./identity";
 
 /**
@@ -58,6 +60,7 @@ export interface SyncReport {
   remoteChanged: number;
   adopted: number;
   items: SyncItemResult[];
+  operator?: SyncOperator;
 }
 
 export interface SyncHistoryEntry {
@@ -65,6 +68,7 @@ export interface SyncHistoryEntry {
   localPath: string;
   action: string;
   message?: string;
+  operator?: SyncOperator;
 }
 
 export function buildSyncReport(startedAt: number, ignored: number, items: SyncItemResult[]): SyncReport {

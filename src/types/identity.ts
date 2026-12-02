@@ -23,6 +23,10 @@ export interface WikiNoteMeta {
   documentId?: string;
   version?: string;
   pageKey?: string;
+  owner?: string;
+  languageOwner?: string;
+  localeOwners?: Record<string, string>;
+  reviewStatus?: string;
 }
 
 export function parseDocumentIdentity(value: unknown): DocumentIdentity | null {
@@ -77,6 +81,10 @@ export function migrateLegacyFrontmatter(frontmatter: Record<string, unknown> | 
   const documentId = firstScalar(wiki.documentId);
   const version = firstScalar(wiki.version);
   const pageKey = firstScalar(wiki.pageKey);
+  const owner = firstScalar(wiki.owner, wiki.pageOwner, source.wikiOwner);
+  const languageOwner = firstScalar(wiki.languageOwner, wiki.localeOwner, source.wikiLanguageOwner);
+  const reviewStatus = firstScalar(wiki.reviewStatus, source.wikiReviewStatus);
+  const localeOwners = stringMap(wiki.localeOwners);
   const publishState =
     firstScalar(wiki.publishState, wiki.status, source.wikiPublishState, source.wikiStatus) ??
     publishFlag(source.wikiPublished);
@@ -90,6 +98,10 @@ export function migrateLegacyFrontmatter(frontmatter: Record<string, unknown> | 
   if (version) meta.version = version;
   if (pageKey) meta.pageKey = pageKey;
   if (publishState) meta.publishState = publishState;
+  if (owner) meta.owner = owner;
+  if (languageOwner) meta.languageOwner = languageOwner;
+  if (localeOwners) meta.localeOwners = localeOwners;
+  if (reviewStatus) meta.reviewStatus = reviewStatus;
   if (tags) meta.tags = tags;
   return meta;
 }
@@ -135,6 +147,16 @@ function scalarString(value: unknown): string | undefined {
   }
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return undefined;
+}
+
+function stringMap(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const text = scalarString(entry);
+    if (key.trim() && text) result[key.trim()] = text;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

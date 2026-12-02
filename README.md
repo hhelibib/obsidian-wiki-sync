@@ -21,7 +21,7 @@ npm install
 npm run build
 ```
 
-当前版本 0.3.0。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+当前版本 0.4.0。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
 
 ```bash
 npm run typecheck
@@ -138,7 +138,7 @@ rules:
 
 ## 技术版本与多语言
 
-当前版本 0.3.0 支持技术文档集、版本清单和 Wiki.js 原生语言。清单写在库内 `.wiki-sync/documents/<documentId>.yaml`，属于项目配置，可以进 Git；不要把个人令牌或设备同步记录写进去。技术版本、语言和 Wiki.js 页面历史是分开的。
+从 0.3.0 起支持技术文档集、版本清单和 Wiki.js 原生语言。清单写在库内 `.wiki-sync/documents/<documentId>.yaml`，属于项目配置，可以进 Git；不要把个人令牌或设备同步记录写进去。技术版本、语言和 Wiki.js 页面历史是分开的。
 
 版本状态：`draft`、`active`、`maintenance`、`deprecated`、`archived`。归档只会改状态，不会删除本地笔记或已发布的历史页面。
 
@@ -165,6 +165,14 @@ rules:
 - 附件上传失败或超过 10 MB 时，该笔记不会发布，以免页面上留下错误链接。
 
 可用命令「预览 Markdown 转换」，或同步面板中的「Markdown 转换预览」，查看转换结果。预览只在本地计算，不会上传附件或访问 Wiki.js。
+
+## 协作与审核
+
+每位使用者使用自己的个人访问令牌，保存在本机 SecretStorage，不写入项目配置或文档清单。同步记录会记下操作者姓名（来自 Wiki.js `/_api/users/whoami`），不会保存令牌。
+
+笔记和文档清单可以写页面负责人（`wiki.owner`）和语言负责人（`wiki.languageOwner` 或 `wiki.localeOwners`）。按版本批量发布可以先提交审核，再批准或驳回；如果在设置里打开「版本发布前需要审核」，未批准的版本不能发布。发布失败时审核仍保持为已批准，便于重试。普通带 `wikiPath` / `wiki.path` 的同步默认仍可直接推送，不必走审核，也不必走 Git。
+
+推荐流程：个人 Obsidian → 个人令牌 → 本地同步/映射预览 → 推送到 Wiki.js 草稿 → 审核 → 发布。插件预留了 Git 分支 / Pull Request 扩展点，但 Git 不是发布的必需步骤。同步仍然是单向推送，不会从 Wiki.js 拉回整库，也不会做双向自动同步。权限仍对齐 Wiki.js 个人 Access Token 的 `pages:write` 和 `assets:write`，不会调用未文档化的管理员接口。
 
 ## 同步
 

@@ -36,6 +36,7 @@ export interface VersionLocaleState {
   publishStatus: LocalePublishStatus;
   publishedAt?: number;
   lastError?: string;
+  owner?: string;
 }
 
 export interface DocumentVersion {
@@ -60,6 +61,8 @@ export interface DocumentManifest {
   defaultVersion?: string;
   pendingDefaultVersion?: string;
   sourceLocale?: string;
+  owner?: string;
+  localeOwners?: Record<string, string>;
   locales: string[];
   versions: DocumentVersion[];
 }

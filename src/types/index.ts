@@ -36,3 +36,14 @@ export type {
   VersionStatus,
 } from "./documents";
 export { ALLOWED_STATUS_TRANSITIONS, DEFAULT_DOCUMENT_SCHEMA_VERSION, LOCALE_PUBLISH_STATUSES, VERSION_STATUSES } from "./documents";
+
+export type {
+  CollaborationStage,
+  GitWorkflowHook,
+  PageOwnership,
+  ReviewBatch,
+  ReviewItem,
+  ReviewStatus,
+  SyncOperator,
+} from "./collaboration";
+export { ALLOWED_REVIEW_TRANSITIONS, RECOMMENDED_PUBLISH_FLOW, REVIEW_STATUSES, reservedGitWorkflow } from "./collaboration";

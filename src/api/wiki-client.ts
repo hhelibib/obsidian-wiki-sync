@@ -1,4 +1,5 @@
 import { AssetsApi } from "./assets-api";
+import type { SyncOperator } from "../types/collaboration";
 import type { PageWrite, WikiAsset, WikiPage, WikiSite } from "./api-types";
 import { WikiHttpClient, type WikiHttpTransport } from "./http-client";
 import { obsidianTransport } from "./obsidian-transport";
@@ -25,6 +26,10 @@ export class WikiJsClient {
 
   whoami(): Promise<string> {
     return this.sites.whoami();
+  }
+
+  whoamiProfile(): Promise<SyncOperator> {
+    return this.sites.whoamiProfile();
   }
 
   getSite(siteIdOrHostname: string): Promise<WikiSite> {

@@ -1,4 +1,5 @@
 import { legacyDocumentIdentity, parseDocumentIdentity } from "../types/identity";
+import { sanitizeOperator } from "../collaboration/operator";
 import {
   DEFAULT_SETTINGS,
   SCHEMA_VERSION,
@@ -79,6 +80,9 @@ function pickSettings(source: Record<string, unknown>): Partial<WikiSyncSettings
   if (source.publishState === "draft" || source.publishState === "published") settings.publishState = source.publishState;
   if (typeof source.assetFolder === "string") settings.assetFolder = source.assetFolder;
   if (typeof source.queueServerRender === "boolean") settings.queueServerRender = source.queueServerRender;
+  if (typeof source.requireReviewBeforeVersionPublish === "boolean") {
+    settings.requireReviewBeforeVersionPublish = source.requireReviewBeforeVersionPublish;
+  }
   return settings;
 }
 
@@ -162,16 +166,22 @@ function migrateHistory(raw: unknown): { entries?: SyncHistoryEntry[]; changed: 
   if (raw == null) return { changed: false };
   if (!Array.isArray(raw)) return { entries: [], changed: true };
   const entries: SyncHistoryEntry[] = [];
+  let stripped = false;
   for (const item of raw) {
     if (!isRecord(item) || typeof item.at !== "number" || typeof item.localPath !== "string" || typeof item.action !== "string") {
       continue;
     }
     const entry: SyncHistoryEntry = { at: item.at, localPath: item.localPath, action: item.action };
     if (typeof item.message === "string") entry.message = item.message;
+    if (isRecord(item.operator) && Object.keys(item.operator).some((key) => /token|password|secret|authorization|apikey|api_key/i.test(key))) {
+      stripped = true;
+    }
+    const operator = sanitizeOperator(item.operator);
+    if (operator) entry.operator = operator;
     entries.push(entry);
   }
-  if (entries.length === raw.length) return { entries: raw as SyncHistoryEntry[], changed: false };
-  return { entries, changed: true };
+  if (entries.length !== raw.length || stripped) return { entries, changed: true };
+  return { entries, changed: false };
 }
 
 function normalizeStatus(value: unknown): PageSyncStatus {
