@@ -101,6 +101,23 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
       }),
     );
 
+
+  new Setting(container)
+    .setName("导出脱敏诊断信息")
+    .setDesc("写入库内 .wiki-sync/diagnostics-export.md。不含令牌、站点 URL、邮箱或 JWT。不要改用 data.json 排障。")
+    .addButton((button) =>
+      button.setButtonText("导出").onClick(async () => {
+        button.setDisabled(true);
+        try {
+          new Notice(`已写入 ${await plugin.exportDiagnostics()}`);
+        } catch (error) {
+          new Notice(error instanceof Error ? error.message : String(error));
+        } finally {
+          button.setDisabled(false);
+        }
+      }),
+    );
+
   new Setting(container)
     .setName("测试连接")
     .setDesc("验证 Token，并解析站点 ID。")
@@ -197,6 +214,24 @@ export class WikiSyncSettingTab extends PluginSettingTab {
         name: "版本发布前需要审核",
         desc: "仅影响按版本批量发布，不要求走 Git。",
         control: { type: "toggle", key: "requireReviewBeforeVersionPublish" },
+      },
+      {
+        name: "导出脱敏诊断信息",
+        desc: "写入库内 .wiki-sync/diagnostics-export.md，不含令牌或站点 URL。",
+        render: (setting) => {
+          setting.addButton((button) =>
+            button.setButtonText("导出").onClick(async () => {
+              button.setDisabled(true);
+              try {
+                new Notice(`已写入 ${await this.plugin.exportDiagnostics()}`);
+              } catch (error) {
+                new Notice(error instanceof Error ? error.message : String(error));
+              } finally {
+                button.setDisabled(false);
+              }
+            }),
+          );
+        },
       },
       {
         name: "测试连接",

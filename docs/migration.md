@@ -1,0 +1,43 @@
+# 迁移说明
+
+本页说明如何升级本插件、迁移设置，以及新旧字段如何并存。升级前请备份库目录里的 `.obsidian/plugins/obsidian-wiki-sync/data.json`，但不要把该文件或其中的令牌提交到 Git、发到聊天里或贴进 Issue。
+
+## 版本要求
+
+当前版本是 0.4.0，需要 Obsidian 1.11.5 及以上。个人访问令牌通过 `SecretStorage` 保存在本机密钥库，不会写入 `data.json`。
+
+## 从较早版本升级
+
+1. 备份插件目录中的 `data.json`（二进制复制即可）。
+2. 用新的 `main.js`、`manifest.json`、`styles.css` 覆盖插件目录里的同名文件，不要改 `data.json`。
+3. 重启 Obsidian 并启用插件。启动时会把带 `schemaVersion` 缺失的旧同步记录迁到新字段（`wikiPath`、`contentHash`、`pageId`、`lastSyncTime` 等）。
+4. 如果旧 `data.json` 里还有明文令牌，启动时会迁入密钥存储并清空该字段。迁完后不要再把备份里的令牌拷回去。
+
+从 0.1.7 升上来的记录可能还没有远端哈希。如果本地内容没变，下一次同步会先记下远端基线并跳过；如果本地已改，会允许这一次更新并开始记录远端基线，之后按完整的冲突保护执行。
+
+## 兼容的笔记字段
+
+插件不会批量改写已有笔记。下面这些字段在读取时仍然有效，也不要为了“新格式”去整库替换：
+
+- `wikiPath` / `wiki.path`
+- `wikiLocale` / `wiki.locale`
+- `wikiTitle` / `wiki.title`
+- `wikiDescription` / `wiki.description`
+- `wikiPublishState` / `wiki.status` / `wikiPublished`
+- `wikiTags` / `wiki.tags`
+
+嵌套的 `wiki.*` 优先于同名平铺字段。没有显式路径但命中 `.wiki-sync/config.yaml` 中 rules / documents 的笔记也会进入同步。
+
+## 附件缓存
+
+附件缓存键包含站点、语言、目录、文件名和内容哈希。升级后，旧的 `hash:{siteId}:{hash}` 记录仅在目的地一致时才会被复用。同一文件发布到不同语言或目录时会重新上传，这是预期行为。
+
+## 文档清单与审核
+
+`.wiki-sync/documents/*.yaml` 和审核批次属于库内项目文件，可以进 Git；不要把个人令牌或本机同步基线写进去。页面同步基线仍在本机插件数据中，换机器后不会自动带上冲突保护历史。
+
+## 不自动发生的事
+
+- 不会从 Wiki.js 拉回正文，也不会删除远端页面。
+- 不会把仓库推送到 GitHub，也不会在未请求时覆盖远端页面。
+- Git / Pull Request 只是预留扩展点，不是已交付的发布通道。
