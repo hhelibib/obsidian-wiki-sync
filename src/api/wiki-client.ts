@@ -40,8 +40,8 @@ export class WikiJsClient {
     return this.sites.listSites();
   }
 
-  getPage(siteId: string, pageId: string): Promise<WikiPage> {
-    return this.pages.getPage(siteId, pageId);
+  getPage(siteId: string, pageId: string, options?: { locale?: string; path?: string }): Promise<WikiPage> {
+    return this.pages.getPage(siteId, pageId, options);
   }
 
   createPage(siteId: string, page: PageWrite): Promise<WikiPage> {

@@ -127,8 +127,33 @@ describe("markdown compatibility", () => {
   });
 });
 
+  it("keeps tables, task lists, callouts and mermaid fences without inventing Wiki syntax", async () => {
+    const source = [
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "- [x] done",
+      "- [ ] todo",
+      "",
+      "> [!note] Hint",
+      "> body",
+      "",
+      "```mermaid",
+      "graph TD; A-->B;",
+      "```",
+    ].join("\n");
+    const result = await convert(source);
+    expect(result.markdown).toContain("| A | B |");
+    expect(result.markdown).toContain("- [x] done");
+    expect(result.markdown).toContain("> [!note] Hint");
+    expect(result.markdown).toContain("```mermaid");
+    expect(result.markdown).toContain("graph TD; A-->B;");
+    expect(result.warnings).toEqual([]);
+  });
+
 describe("attachment cache and failed uploads", () => {
-  it("reuses a cached attachment by path or content hash", () => {
+  it("reuses a cached attachment only when site, hash, folder, file name and locale match", () => {
     const assets: Record<string, AssetRecord> = {};
     const record: AssetRecord = {
       localPath: "images/a.png",
@@ -136,14 +161,35 @@ describe("attachment cache and failed uploads", () => {
       assetId: "asset-1",
       folderPath: "attachments/images",
       fileName: "a.png",
+      locale: "zh-CN",
       hash: "abc",
       lastUploadTime: 1,
     };
     storeCachedAsset(assets, record);
-    expect(lookupCachedAsset(assets, "site", "images/a.png", "abc")?.assetId).toBe("asset-1");
-    expect(lookupCachedAsset(assets, "site", "copies/a.png", "abc")?.assetId).toBe("asset-1");
-    expect(lookupCachedAsset(assets, "site", "images/a.png", "other")).toBeUndefined();
-    expect(lookupCachedAsset(assets, "other-site", "images/a.png", "abc")).toBeUndefined();
+    const sameDest = { folderPath: "attachments/images", fileName: "a.png", locale: "zh-CN" };
+    expect(lookupCachedAsset(assets, "site", "images/a.png", "abc", sameDest)?.assetId).toBe("asset-1");
+    expect(lookupCachedAsset(assets, "site", "copies/a.png", "abc", sameDest)?.assetId).toBe("asset-1");
+    expect(lookupCachedAsset(assets, "site", "copies/a.png", "abc", { folderPath: "attachments/other", fileName: "a.png", locale: "zh-CN" })).toBeUndefined();
+    expect(lookupCachedAsset(assets, "site", "images/a.png", "other", sameDest)).toBeUndefined();
+    expect(lookupCachedAsset(assets, "other-site", "images/a.png", "abc", sameDest)).toBeUndefined();
+  });
+
+  it("still accepts a legacy hash:site:hash key when the stored destination matches", () => {
+    const assets: Record<string, AssetRecord> = {
+      "hash:site:abc": {
+        localPath: "images/a.png",
+        siteId: "site",
+        assetId: "legacy-1",
+        folderPath: "attachments/images",
+        fileName: "a.png",
+        locale: "zh-CN",
+        hash: "abc",
+        lastUploadTime: 1,
+      },
+    };
+    const dest = { folderPath: "attachments/images", fileName: "a.png", locale: "zh-CN" };
+    expect(lookupCachedAsset(assets, "site", "images/moved.png", "abc", dest)?.assetId).toBe("legacy-1");
+    expect(lookupCachedAsset(assets, "site", "images/moved.png", "abc", { ...dest, folderPath: "attachments/elsewhere" })).toBeUndefined();
   });
 
   it("does not treat a failed upload as a publishable rewrite", async () => {

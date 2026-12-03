@@ -1,0 +1,422 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Wiki.js API (plugin-used fragment)",
+    "description": "Subset of the official Wiki.js 3.x OpenAPI contract for endpoints this plugin actually calls. Extracted from the public requarks/wiki scarlett branch (backend/api/*.ts Fastify schemas) and https://docs.js.wiki/dev/api. This is not a complete dump of /_api/json and must not be treated as a license to invent additional endpoints. Refresh against a real 3.6 instance with: npm run verify:openapi",
+    "version": "3.6",
+    "x-source": {
+      "docs": "https://docs.js.wiki/dev/api",
+      "repository": "https://github.com/requarks/wiki/tree/scarlett/backend/api",
+      "liveDocument": "GET {origin}/_api/json (served by the instance; not committed from a private site)"
+    }
+  },
+  "servers": [
+    {
+      "url": "/_api"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/users/whoami": {
+      "get": {
+        "summary": "Return the current user account and permissions",
+        "tags": [
+          "Users"
+        ],
+        "responses": {
+          "200": {
+            "description": "Current user or unauthenticated guest"
+          },
+          "401": {
+            "description": "Missing or invalid token"
+          }
+        }
+      }
+    },
+    "/sites": {
+      "get": {
+        "summary": "List sites",
+        "tags": [
+          "Sites"
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of sites"
+          },
+          "401": {
+            "description": "Missing or invalid token"
+          },
+          "403": {
+            "description": "Caller cannot list sites"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}": {
+      "get": {
+        "summary": "Get a site by id or hostname",
+        "tags": [
+          "Sites"
+        ],
+        "parameters": [
+          {
+            "name": "siteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Site"
+          },
+          "401": {
+            "description": "Missing or invalid token"
+          },
+          "404": {
+            "description": "Site not found"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}/pages": {
+      "get": {
+        "summary": "List all pages",
+        "description": "Official schema: not implemented yet — always returns an empty list. This plugin must not use it; browse the tree or search instead.",
+        "tags": [
+          "Pages"
+        ],
+        "x-not-implemented": true,
+        "responses": {
+          "200": {
+            "description": "Always an empty list"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a page",
+        "description": "Requires a signed-in user or personal access token, not a system API key. Body requires path, title, editor, content. render is the HTML produced from the source.",
+        "tags": [
+          "Pages"
+        ],
+        "requestBody": {
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Envelope { ok, message, page }"
+          },
+          "401": {
+            "description": "Saving a page requires a logged in user"
+          },
+          "403": {
+            "description": "Not allowed to create a page here"
+          },
+          "409": {
+            "description": "Conflict, for example a path that already exists"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}/pages/search": {
+      "get": {
+        "summary": "Search pages",
+        "tags": [
+          "Pages"
+        ],
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only pages whose path starts with this."
+          },
+          {
+            "name": "locales",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated locale codes."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "orderBy",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orderByDirection",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search result envelope with results[]"
+          },
+          "401": {
+            "description": "Missing or invalid token"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}/pages/{pageId}": {
+      "get": {
+        "summary": "Get a single page",
+        "description": "withContent defaults to false. The source is included only when withContent=true and the caller may read:source or write:pages on the page. Otherwise the content field is omitted entirely.",
+        "tags": [
+          "Pages"
+        ],
+        "parameters": [
+          {
+            "name": "siteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "withContent",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page; content may be absent"
+          },
+          "401": {
+            "description": "Missing or invalid token"
+          },
+          "403": {
+            "description": "Not allowed to read this page (when path is given)"
+          },
+          "404": {
+            "description": "Page does not exist or is not readable"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update a page",
+        "description": "No ETag / If-Match / revision precondition is declared in the official schema. Accepts any subset of PageInput fields.",
+        "tags": [
+          "Pages"
+        ],
+        "x-conditional-update": false,
+        "responses": {
+          "200": {
+            "description": "Envelope { ok, message, page }"
+          },
+          "401": {
+            "description": "Saving a page requires a logged in user"
+          },
+          "403": {
+            "description": "Not allowed to edit this page"
+          },
+          "404": {
+            "description": "Page does not exist"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}/pages/{pageId}/render": {
+      "post": {
+        "summary": "Queue server-side render",
+        "description": "Official handler returns 202 Accepted with { ok, message: 'Page queued for rendering.' }.",
+        "tags": [
+          "Pages"
+        ],
+        "responses": {
+          "202": {
+            "description": "Page queued for rendering"
+          },
+          "200": {
+            "description": "Some instances may answer 200; treat as success"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Page does not exist"
+          },
+          "429": {
+            "description": "Rate limited"
+          },
+          "503": {
+            "description": "Renderer unavailable (for example no Puppeteer)"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}/tree": {
+      "get": {
+        "summary": "Browse the page tree",
+        "tags": [
+          "Tree"
+        ],
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "types",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "depth",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parentPath",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of tree items"
+          },
+          "400": {
+            "description": "Invalid query"
+          },
+          "404": {
+            "description": "Parent not found"
+          }
+        }
+      }
+    },
+    "/sites/{siteId}/assets": {
+      "post": {
+        "summary": "Upload an asset",
+        "description": "Raw body is the file bytes. fileName, locale and optional folderPath are query parameters. Requires a signed-in user or personal access token.",
+        "tags": [
+          "Assets"
+        ],
+        "parameters": [
+          {
+            "name": "fileName",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folderPath",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Envelope { ok, message, asset }"
+          },
+          "401": {
+            "description": "Upload requires a logged in user"
+          },
+          "403": {
+            "description": "Not allowed to write assets here"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    }
+  }
+}

@@ -499,7 +499,7 @@ async function loadRemotePage(
   const storedId = existing?.siteId === siteId ? existing.remotePageId : undefined;
   if (storedId) {
     try {
-      return await client.getPage(siteId, storedId);
+      return await client.getPage(siteId, storedId, { locale, path: wikiPath });
     } catch (error) {
       if (!(error instanceof WikiHttpError) || error.status !== 404) throw error;
     }
@@ -508,7 +508,7 @@ async function loadRemotePage(
   const found = await client.findPage(siteId, wikiPath, locale);
   if (!found) return null;
   try {
-    return await client.getPage(siteId, found.id);
+    return await client.getPage(siteId, found.id, { locale, path: wikiPath });
   } catch (error) {
     if (error instanceof WikiHttpError && error.status === 404) return found;
     throw error;

@@ -12,6 +12,23 @@ export interface WikiHttpRequest {
   method: string;
   headers: Record<string, string>;
   body?: string | ArrayBuffer;
+  signal?: AbortSignal;
+}
+
+export interface WikiHttpRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 60_000;
+
+export class WikiRequestTimeoutError extends Error {
+  readonly code = "ETIMEDOUT";
+  constructor(message = "请求超时") {
+    super(message);
+    this.name = "WikiRequestTimeoutError";
+  }
 }
 
 export interface WikiHttpResponse {
@@ -27,26 +44,68 @@ export class WikiHttpClient {
     private readonly baseUrl: string,
     private readonly apiToken: string,
     private readonly transport: WikiHttpTransport,
+    private readonly defaultTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
   ) {}
 
-  async request<T>(method: string, path: string, body?: string | ArrayBuffer, headers?: Record<string, string>): Promise<T> {
+  async request<T>(
+    method: string,
+    path: string,
+    body?: string | ArrayBuffer,
+    headers?: Record<string, string>,
+    options?: WikiHttpRequestOptions,
+  ): Promise<T> {
     const base = this.baseUrl.replace(/\/+$/, "");
-    const response = await this.transport({
-      url: `${base}${path}`,
-      method,
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-        Accept: "application/json",
-        ...headers,
-      },
-      body,
-    });
-
+    const response = await this.send(method, `${base}${path}`, body, headers, options);
     if (response.status >= 400) {
       throw new WikiHttpError(response.status, explainWikiError(readError(response)));
     }
-
     return (response.json ?? {}) as T;
+  }
+
+  private async send(
+    method: string,
+    url: string,
+    body: string | ArrayBuffer | undefined,
+    headers: Record<string, string> | undefined,
+    options?: WikiHttpRequestOptions,
+  ): Promise<WikiHttpResponse> {
+    const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs;
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    options?.signal?.addEventListener("abort", onParentAbort);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+    try {
+      const request = {
+        url,
+        method,
+        headers: {
+          Authorization: `Bearer ${this.apiToken}`,
+          Accept: "application/json",
+          ...headers,
+        },
+        body,
+        signal: controller.signal,
+      };
+      return await Promise.race([this.transport(request), whenAborted(controller.signal, () => timedOut)]);
+    } catch (error) {
+      if (timedOut) throw new WikiRequestTimeoutError();
+      if (options?.signal?.aborted) {
+        const cancelled = new Error("已取消请求");
+        cancelled.name = "AbortError";
+        throw cancelled;
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+      options?.signal?.removeEventListener("abort", onParentAbort);
+    }
   }
 }
 
@@ -83,4 +142,17 @@ function readError(response: WikiHttpResponse): string {
   const text = response.text?.trim();
   if (text) return text.slice(0, 500);
   return `HTTP ${response.status}`;
+}
+
+function whenAborted(signal: AbortSignal, wasTimeout: () => boolean): Promise<never> {
+  return new Promise((_, reject) => {
+    const fail = () => {
+      reject(wasTimeout() ? new WikiRequestTimeoutError() : Object.assign(new Error("已取消请求"), { name: "AbortError" }));
+    };
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    signal.addEventListener("abort", fail, { once: true });
+  });
 }

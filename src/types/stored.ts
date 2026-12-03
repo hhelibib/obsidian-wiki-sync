@@ -51,6 +51,8 @@ export interface AssetRecord {
   assetId: string;
   folderPath: string;
   fileName: string;
+  /** Wiki locale the asset was uploaded under. Used in the content-hash cache key. */
+  locale?: string;
   hash: string;
   lastUploadTime: number;
 }

@@ -134,7 +134,8 @@ async function resolveAttachment(ctx: LinkContext, source: TFile, dest: TFile, _
 
   const bytes = await ctx.app.vault.readBinary(dest);
   const hash = await sha256Bytes(bytes);
-  const cached = lookupCachedAsset(ctx.store.assets, ctx.siteId, dest.path, hash);
+  const destination = { folderPath, fileName: dest.name, locale: ctx.locale };
+  const cached = lookupCachedAsset(ctx.store.assets, ctx.siteId, dest.path, hash, destination);
   if (cached) {
     return {
       href: publicHref(ctx.locale, cached.folderPath, cached.fileName),
@@ -153,6 +154,7 @@ async function resolveAttachment(ctx: LinkContext, source: TFile, dest: TFile, _
       assetId: asset.id,
       folderPath: asset.folderPath ?? folderPath,
       fileName: asset.fileName,
+      locale: ctx.locale,
       hash,
       lastUploadTime: Date.now(),
     });

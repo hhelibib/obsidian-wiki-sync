@@ -29,7 +29,7 @@ describe("pages api", () => {
   it("loads a page from the fixture without calling a live host", async () => {
     const { pages, requests } = clientFor(() => ({ status: 200, json: remotePage, text: "" }));
     await expect(pages.getPage(SITE, remotePage.id)).resolves.toEqual(remotePage);
-    expect(requests[0]?.url).toBe(`https://wiki.example.com/_api/sites/${SITE}/pages/${remotePage.id}`);
+    expect(requests[0]?.url).toBe(`https://wiki.example.com/_api/sites/${SITE}/pages/${remotePage.id}?withContent=true`);
     expect(requests[0]?.headers.Authorization).toBe(`Bearer ${TOKEN}`);
   });
 
@@ -77,5 +77,14 @@ describe("pages api", () => {
     expect(requests[0]?.method).toBe("POST");
     await expect(pages.getPage(SITE, remotePage.id)).rejects.toBeInstanceOf(WikiHttpError);
     await expect(pages.getPage(SITE, remotePage.id)).rejects.toThrow(/个人访问令牌/);
+  });
+
+  it("asks for source with withContent and optional locale", async () => {
+    const { pages, requests } = clientFor(() => ({ status: 200, json: remotePage, text: "" }));
+    await pages.getPage(SITE, remotePage.id, { locale: "zh-CN", path: "guides/example" });
+    const url = requests[0]?.url ?? "";
+    expect(url).toContain("withContent=true");
+    expect(url).toContain("locale=zh-CN");
+    expect(url).toContain("path=guides");
   });
 });

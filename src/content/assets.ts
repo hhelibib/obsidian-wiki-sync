@@ -1,4 +1,5 @@
 import type { AssetRecord } from "../types";
+export { retryOnTransientError, isTransientError } from "../api/retry";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"]);
 
@@ -20,8 +21,24 @@ export function assetMedia(name: string): "image" | "pdf" | "file" {
   return "file";
 }
 
-export function assetHashKey(siteId: string, hash: string): string {
-  return `hash:${siteId}:${hash}`;
+export interface AssetCacheDestination {
+  folderPath: string;
+  fileName: string;
+  locale?: string;
+}
+
+/**
+ * Content-hash cache key. The public Wiki URL depends on site, locale, folder and
+ * file name, so the same bytes uploaded to a different destination must not hit.
+ * Legacy keys of the form `hash:{siteId}:{hash}` are still read when the stored
+ * record matches the intended destination.
+ */
+export function assetHashKey(siteId: string, hash: string, destination?: AssetCacheDestination): string {
+  if (!destination) return `hash:${siteId}:${hash}`;
+  const locale = (destination.locale ?? "").trim();
+  const folder = destination.folderPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const fileName = destination.fileName.trim();
+  return `hash:${siteId}:${locale}:${folder}:${fileName}:${hash}`;
 }
 
 export function lookupCachedAsset(
@@ -29,38 +46,40 @@ export function lookupCachedAsset(
   siteId: string,
   localPath: string,
   hash: string,
+  destination?: AssetCacheDestination,
 ): AssetRecord | undefined {
   const byPath = assets[localPath];
-  if (byPath?.siteId === siteId && byPath.hash === hash) return byPath;
-  const byHash = assets[assetHashKey(siteId, hash)];
-  if (byHash?.siteId === siteId && byHash.hash === hash) return byHash;
+  if (recordMatches(byPath, siteId, hash, destination)) return byPath;
+  if (destination) {
+    const byDest = assets[assetHashKey(siteId, hash, destination)];
+    if (recordMatches(byDest, siteId, hash, destination)) return byDest;
+  }
+  const legacy = assets[assetHashKey(siteId, hash)];
+  if (recordMatches(legacy, siteId, hash, destination)) return legacy;
   return undefined;
 }
 
 export function storeCachedAsset(assets: Record<string, AssetRecord>, record: AssetRecord): void {
   assets[record.localPath] = record;
   if (record.siteId && record.hash) {
-    assets[assetHashKey(record.siteId, record.hash)] = { ...record };
+    const key = assetHashKey(record.siteId, record.hash, {
+      folderPath: record.folderPath,
+      fileName: record.fileName,
+      locale: record.locale,
+    });
+    assets[key] = { ...record };
   }
 }
 
-export async function retryOnTransientError<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
-  let last: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      return await run();
-    } catch (error) {
-      last = error;
-      if (!isTransientError(error) || attempt === attempts) throw error;
-    }
-  }
-  throw last;
-}
-
-function isTransientError(error: unknown): boolean {
-  const status = (error as { status?: number } | undefined)?.status;
-  if (typeof status === "number") {
-    return status === 429 || status >= 500;
-  }
+function recordMatches(
+  record: AssetRecord | undefined,
+  siteId: string,
+  hash: string,
+  destination?: AssetCacheDestination,
+): record is AssetRecord {
+  if (!record || record.siteId !== siteId || record.hash !== hash) return false;
+  if (!destination) return true;
+  if (record.folderPath !== destination.folderPath || record.fileName !== destination.fileName) return false;
+  if (destination.locale && record.locale && record.locale !== destination.locale) return false;
   return true;
 }

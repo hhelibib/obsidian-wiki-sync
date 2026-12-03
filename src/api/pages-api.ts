@@ -4,8 +4,11 @@ import { WikiHttpClient, WikiHttpError } from "./http-client";
 export class PagesApi {
   constructor(private readonly http: WikiHttpClient) {}
 
-  async getPage(siteId: string, pageId: string): Promise<WikiPage> {
-    const data = await this.http.request<WikiPage>("GET", `/_api/sites/${siteId}/pages/${pageId}`);
+  async getPage(siteId: string, pageId: string, options?: { locale?: string; path?: string }): Promise<WikiPage> {
+    const query = new URLSearchParams({ withContent: "true" });
+    if (options?.locale) query.set("locale", options.locale);
+    if (options?.path) query.set("path", options.path);
+    const data = await this.http.request<WikiPage>("GET", `/_api/sites/${siteId}/pages/${pageId}?${query.toString()}`);
     if (!data?.id) throw new Error("页面响应里没有 id");
     return data;
   }

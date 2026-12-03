@@ -3,6 +3,11 @@ import type { WikiHttpTransport } from "./http-client";
 
 export const obsidianTransport: WikiHttpTransport = async (request) => {
   try {
+    if (request.signal?.aborted) {
+      const cancelled = new Error("已取消请求");
+      cancelled.name = "AbortError";
+      throw cancelled;
+    }
     const response = await requestUrl({
       url: request.url,
       method: request.method,
