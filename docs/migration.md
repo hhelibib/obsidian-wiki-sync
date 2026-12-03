@@ -4,7 +4,11 @@
 
 ## 版本要求
 
-当前版本是 0.4.1（作者 ckfine），需要 Obsidian 1.11.5 及以上。个人访问令牌通过 `SecretStorage` 保存在本机密钥库，不会写入 `data.json`。
+当前版本是 0.5.0（作者 ckfine），需要 Obsidian 1.11.5 及以上。个人访问令牌通过 `SecretStorage` 保存在本机密钥库，不会写入 `data.json`。
+
+## 从 0.4.1 升到 0.5.0
+
+覆盖三个插件文件即可，不必改笔记 frontmatter。升级后本机数据会迁到 `schemaVersion` 3，并开始保存独立的 `pullRecords`。打开文档管理中心不会自动访问 Wiki.js；拉取前必须指定本地根目录并预览确认。不要把 `data.json` 或令牌发到聊天或 Issue。
 
 ## 从 0.4.0 升到 0.4.1
 

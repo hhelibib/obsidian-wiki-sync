@@ -1,6 +1,6 @@
 # Obsidian Wiki Sync
 
-把 Obsidian 笔记单向推送到自建 [Wiki.js 3](https://js.wiki/) 站点。会发布写了 `wikiPath` / `wiki.path` 的笔记，以及命中 `.wiki-sync/config.yaml` 中 rules / documents 的笔记。方向是本地到 Wiki，不会从 Wiki 拉回正文，也不会删除远端页面。
+把 Obsidian 笔记发布到自建 [Wiki.js 3](https://js.wiki/) 站点，也可以在预览确认后，把指定远端范围拉取到本地文件夹。会发布写了 `wikiPath` / `wiki.path` 的笔记，以及命中 `.wiki-sync/config.yaml` 中 rules / documents 的笔记。默认不会自动双向同步，也不会自动删除远端或本地页面。
 
 需要 Obsidian 1.11.5 及以上。接口是 Wiki.js 3 的 REST（`/_api`），不是 2.x 的 GraphQL。
 
@@ -21,7 +21,7 @@ npm install
 npm run build
 ```
 
-当前版本 0.4.1，作者 ckfine。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+当前版本 0.5.0，作者 ckfine。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
 
 ```bash
 npm run typecheck
@@ -35,7 +35,7 @@ npm run check
 
 ## 配置
 
-左侧边栏的上传图标，或命令「打开 Wiki.js 同步面板」，可以打开同步面板。插件设置页里有同样的选项。
+左侧 Ribbon 提供四个入口：「推送到 Wiki.js」「从 Wiki.js 拉取」「文档管理中心」「版本管理」。也可以用命令面板打开对应视图。插件设置页里仍有连接选项。
 
 | 选项 | 说明 |
 | --- | --- |
@@ -203,6 +203,16 @@ rules:
 
 
 ## 版本与功能
+
+### 0.5.0
+
+作者：ckfine。在 0.4.1 的推送、映射、认领、审核和版本管理之上，本版本加入拉取、文档中心和版本变更工作流：
+
+- 独立 Pull Engine：可按指定文件夹或全量扫描预览后拉取；必须指定本地根目录。默认只勾选安全的新建和远端更新。本地有修改时不会被静默覆盖。冲突可保留本地、二次确认后覆盖、另存远端副本或暂不处理。扫描不完整时不推断远端删除，也不会自动删除本地文件。附件在 0.5.0 仍保留 Wiki.js URL。
+- 本机独立 `pullRecords`（`schemaVersion` 3）。同一本地路径默认禁止与推送记录重叠。
+- 文档管理中心：本地聚合全部 Markdown（含未映射）的推送/拉取/审核/翻译状态。搜索和筛选不联网。检查远端是独立操作。
+- Ribbon 四个入口与命令「记录项目功能/缺陷变更」「整理版本变更」。Release Notes 只更新自动生成区块，或在没有标记时写入副本，不覆盖手工文档。
+- 只有全部预期页面发布成功才允许切换 `defaultVersion`。本发行说明对应的使用手册在测试库 `使用手册/0.5.0/`（远端 `/usage-guide/0-5-0`），版本入口仍是 `/usage-guide`。
 
 ### 0.4.1
 
