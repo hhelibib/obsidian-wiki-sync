@@ -21,7 +21,7 @@ npm install
 npm run build
 ```
 
-当前版本 0.4.0。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+当前版本 0.4.1，作者 ckfine。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
 
 ```bash
 npm run typecheck
@@ -200,6 +200,37 @@ rules:
 `[[笔记]]` 会转成目标笔记的 Wiki 链接，同时识别 `wiki.path` 和 `wikiPath`。目标笔记没有路径时保持原样，并在结果里提示。图片和 PDF 会先上传再改成 Wiki 上的地址；上传失败时该笔记不会发布。
 
 同步面板会显示映射预览，以及新建、更新、未变化、冲突、远端已改、未覆盖、失败，还有因为没写路径而跳过的篇数。
+
+
+## 版本与功能
+
+### 0.4.1
+
+作者：ckfine。在 0.4.0 的同步、映射、认领、审核和版本管理之上，本版本补充了契约、稳健性和可维护性：
+
+- 对照公开的 Wiki.js 3 `/_api` OpenAPI 片段做本地校验，不调用 GraphQL，也不编造未文档化端点。
+- 收紧请求重试：只对 429、5xx 和已知网络/超时错误退避重试；用户取消不会重试。默认请求超时 30 秒，附件上传 60 秒。
+- 写入前的 GET 使用官方查询 `withContent=true`。令牌需要能读取页面源码（`pages:write` 已包含，或另有 `read:source`），否则可能拿不到正文、无法完成认领或写入保护。
+- 附件缓存按站点、语言、目录、文件名和内容哈希区分；相同字节发布到不同目录或语言会分别上传。
+- 补充 Markdown 兼容性说明，以及迁移、故障排除文档。
+- 拆分插件宿主（`WikiSyncHost`），命令模块不再依赖 `main.ts` 的实现细节。
+- 新增命令和设置项「导出脱敏诊断信息」，在库内写入 `.wiki-sync/diagnostics-export.md`，不含令牌、站点 URL、邮箱或 JWT。
+- 增加可在本地运行的 `npm run check`（类型检查、测试、OpenAPI 片段、Obsidian 兼容性）。仓库中的 GitHub Actions 工作流只有在以后推送到 GitHub 后才会执行。
+
+### 0.4.0
+
+0.4.0 已经具备当前的发布主路径，0.4.1 没有撤回这些能力：
+
+- 写了 `wikiPath` / `wiki.path` 的笔记，以及命中目录映射或规则的笔记，都会进入真实同步；预览和同步使用同一套解析器。
+- 兼容旧的平铺字段（`wikiPath`、`wikiLocale`、`wikiTitle`、`wikiDescription` 等）；嵌套 `wiki.*` 优先。
+- 冲突保护与成功基线；未解决的冲突不会污染已成功记录。提供「认领当前笔记」。
+- 写入前再次 GET 并比较哈希（不是严格 CAS）。
+- 技术文档集、版本复制、缺页阻止整次版本发布；默认版本只在全部成功后切换。
+- 库内审核批次与内容/清单 Hash 锁定；「版本发布前需要审核」只约束按版本批量发布。
+- whoami 失败时不会沿用上次识别到的用户。个人访问令牌保存在 SecretStorage，不写入 `data.json`。
+- Git / Pull Request 只是预留扩展，不是已交付的发布通道。同步仍是单向推送。
+
+从更早版本升级时，请先备份 `data.json`（不要把令牌发到别处），再用新的 `main.js`、`manifest.json`、`styles.css` 覆盖插件文件。详见 [迁移说明](docs/migration.md) 和 [故障排除](docs/troubleshooting.md)。
 
 ## 文档
 
