@@ -46,6 +46,10 @@ export interface DocumentVersion {
   copiedFrom?: string;
   localRoot?: string;
   remoteRoot?: string;
+  releaseNotesPageKey?: string;
+  changeRecordRoot?: string;
+  breakingChangesPageKey?: string;
+  migrationPageKey?: string;
   locales: Record<string, VersionLocaleState>;
   pages: VersionPage[];
 }

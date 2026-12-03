@@ -122,6 +122,10 @@ function versionPayload(version: DocumentVersion): Record<string, unknown> {
   if (version.copiedFrom) payload.copiedFrom = version.copiedFrom;
   if (version.localRoot) payload.localRoot = version.localRoot;
   if (version.remoteRoot) payload.remoteRoot = version.remoteRoot;
+  if (version.releaseNotesPageKey) payload.releaseNotesPageKey = version.releaseNotesPageKey;
+  if (version.changeRecordRoot) payload.changeRecordRoot = version.changeRecordRoot;
+  if (version.breakingChangesPageKey) payload.breakingChangesPageKey = version.breakingChangesPageKey;
+  if (version.migrationPageKey) payload.migrationPageKey = version.migrationPageKey;
   payload.locales = Object.fromEntries(
     Object.entries(version.locales).map(([locale, state]) => [locale, localeStatePayload(state)]),
   );
@@ -188,9 +192,17 @@ function readVersion(value: unknown, index: number, fallbackLocales: string[]): 
   const copiedFrom = optionalScalar(value.copiedFrom);
   const localRoot = optionalString(value.localRoot);
   const remoteRoot = optionalString(value.remoteRoot);
+  const releaseNotesPageKey = optionalString(value.releaseNotesPageKey);
+  const changeRecordRoot = optionalString(value.changeRecordRoot);
+  const breakingChangesPageKey = optionalString(value.breakingChangesPageKey);
+  const migrationPageKey = optionalString(value.migrationPageKey);
   if (copiedFrom) version.copiedFrom = copiedFrom;
   if (localRoot) version.localRoot = localRoot;
   if (remoteRoot) version.remoteRoot = remoteRoot;
+  if (releaseNotesPageKey) version.releaseNotesPageKey = releaseNotesPageKey;
+  if (changeRecordRoot) version.changeRecordRoot = changeRecordRoot;
+  if (breakingChangesPageKey) version.breakingChangesPageKey = breakingChangesPageKey;
+  if (migrationPageKey) version.migrationPageKey = migrationPageKey;
   return version;
 }
 

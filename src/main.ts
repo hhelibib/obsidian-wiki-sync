@@ -17,6 +17,7 @@ import { DOCUMENT_CENTER_VIEW_TYPE, DocumentCenterView } from "./ui/document-cen
 import * as pullCommands from "./plugin/pull-commands";
 import * as syncCommands from "./plugin/sync-commands";
 import * as documentCommands from "./plugin/document-commands";
+import * as releaseDocsCommands from "./plugin/release-docs-commands";
 import { buildDiagnosticExport, renderDiagnosticMarkdown } from "./plugin/diagnostics";
 import type { WikiSyncHost } from "./plugin/host";
 
@@ -129,6 +130,20 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       name: "打开文档管理中心",
       callback: () => {
         void this.activateDocumentCenterView();
+      },
+    });
+    this.addCommand({
+      id: "record-project-change",
+      name: "记录项目功能/缺陷变更",
+      callback: () => {
+        releaseDocsCommands.openRecordChangeModal(this);
+      },
+    });
+    this.addCommand({
+      id: "compile-release-notes",
+      name: "整理版本变更",
+      callback: () => {
+        releaseDocsCommands.openCompileReleaseNotesModal(this);
       },
     });
     this.addCommand({
