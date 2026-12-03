@@ -1,7 +1,7 @@
 {
   "name": "obsidian-wiki-sync",
-  "version": "0.4.0",
-  "description": "Push Obsidian notes to a Wiki.js 3 site.",
+  "version": "0.4.1",
+  "description": "Push Obsidian notes one-way to a self-hosted Wiki.js 3 site (explicit paths and directory mapping).",
   "private": true,
   "scripts": {
     "dev": "node esbuild.config.mjs",
@@ -25,5 +25,6 @@
     "typescript": "^5.8.3",
     "vite": "^7.3.8",
     "vitest": "^5.1.2"
-  }
+  },
+  "author": "ckfine"
 }

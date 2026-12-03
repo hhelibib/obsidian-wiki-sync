@@ -5,7 +5,7 @@ describe("diagnostic export redaction", () => {
   it("strips tokens, JWTs, emails and does not include the site URL", () => {
     const snapshot = buildDiagnosticExport({
       generatedAt: 1,
-      pluginVersion: "0.4.0",
+      pluginVersion: "0.4.1",
       minAppVersion: "1.11.5",
       settings: {
         baseUrl: "https://wiki.example.com",
@@ -35,7 +35,7 @@ describe("diagnostic export redaction", () => {
     expect(snapshot.settings.siteConfigured).toBe(true);
     expect(snapshot.lastOperator).toEqual({ name: "Ada", identified: true });
     const markdown = renderDiagnosticMarkdown(snapshot);
-    expect(markdown).toContain("0.4.0");
+    expect(markdown).toContain("0.4.1");
     expect(markdown).not.toContain("wiki.example.com");
     expect(markdown).not.toContain("ada@example.com");
   });
