@@ -103,3 +103,29 @@
   border: 1px solid var(--background-modifier-border);
   border-radius: 6px;
 }
+
+/* Document Center (0.5.0) */
+.wiki-sync-document-center .wiki-sync-doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.wiki-sync-document-center .wiki-sync-doc-table th,
+.wiki-sync-document-center .wiki-sync-doc-table td {
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding: 6px 8px;
+  vertical-align: top;
+  text-align: left;
+}
+.wiki-sync-document-center .wiki-sync-doc-title {
+  font-weight: 600;
+}
+.wiki-sync-document-center .wiki-sync-doc-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.wiki-sync-document-center .wiki-sync-actions button {
+  margin: 0 6px 6px 0;
+}

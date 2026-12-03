@@ -34,6 +34,9 @@ export interface WikiSyncHost {
   syncing: boolean;
   activateView(): Promise<void>;
   activatePullView(): Promise<void>;
+  activateVersionView(): Promise<void>;
+  activateDocumentCenterView(): Promise<void>;
+  refreshDocumentCenterView(): void;
   persist(): Promise<void>;
   refreshView(): void;
   refreshVersionView(): void;

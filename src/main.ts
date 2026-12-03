@@ -13,6 +13,7 @@ import { DEFAULT_SETTINGS, SCHEMA_VERSION, type StoredData, type SyncReport, typ
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
 import { VERSION_VIEW_TYPE, VersionView } from "./ui/version-view";
 import { PULL_VIEW_TYPE, PullView } from "./ui/pull-view";
+import { DOCUMENT_CENTER_VIEW_TYPE, DocumentCenterView } from "./ui/document-center-view";
 import * as pullCommands from "./plugin/pull-commands";
 import * as syncCommands from "./plugin/sync-commands";
 import * as documentCommands from "./plugin/document-commands";
@@ -53,11 +54,19 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     this.registerView(SYNC_VIEW_TYPE, (leaf) => new SyncView(leaf, this));
     this.registerView(VERSION_VIEW_TYPE, (leaf) => new VersionView(leaf, this));
     this.registerView(PULL_VIEW_TYPE, (leaf) => new PullView(leaf, this));
+    this.registerView(DOCUMENT_CENTER_VIEW_TYPE, (leaf) => new DocumentCenterView(leaf, this));
+    this.registerLocalDocumentCenterEvents();
     this.addRibbonIcon("upload", "推送到 Wiki.js", () => {
       void this.activateView();
     });
     this.addRibbonIcon("download", "从 Wiki.js 拉取", () => {
       void this.activatePullView();
+    });
+    this.addRibbonIcon("layout-dashboard", "文档管理中心", () => {
+      void this.activateDocumentCenterView();
+    });
+    this.addRibbonIcon("layers", "版本管理", () => {
+      void this.activateVersionView();
     });
     this.addCommand({
       id: "open-sync-view",
@@ -113,6 +122,13 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       name: "打开从 Wiki.js 拉取面板",
       callback: () => {
         void this.activatePullView();
+      },
+    });
+    this.addCommand({
+      id: "open-document-center",
+      name: "打开文档管理中心",
+      callback: () => {
+        void this.activateDocumentCenterView();
       },
     });
     this.addCommand({
@@ -276,6 +292,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
 
 
   refreshView(): void {
+    this.refreshDocumentCenterView();
     for (const leaf of this.app.workspace.getLeavesOfType(SYNC_VIEW_TYPE)) {
       const view = leaf.view;
       if (view instanceof SyncView) view.render();
@@ -333,6 +350,37 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     await leaf.setViewState({ type: PULL_VIEW_TYPE, active: true });
     await this.app.workspace.revealLeaf(leaf);
   }
+
+  async activateDocumentCenterView(): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(DOCUMENT_CENTER_VIEW_TYPE);
+    const leaf = existing[0] ?? this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf(true);
+    await leaf.setViewState({ type: DOCUMENT_CENTER_VIEW_TYPE, active: true });
+    this.app.workspace.revealLeaf(leaf);
+    this.refreshDocumentCenterView();
+  }
+
+  refreshDocumentCenterView(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_CENTER_VIEW_TYPE)) {
+      const view = leaf.view;
+      if (view instanceof DocumentCenterView) void view.refreshLocalIndex();
+    }
+  }
+
+  private registerLocalDocumentCenterEvents(): void {
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        this.refreshDocumentCenterView();
+      }, 300);
+    };
+    this.registerEvent(this.app.vault.on("create", schedule));
+    this.registerEvent(this.app.vault.on("modify", schedule));
+    this.registerEvent(this.app.vault.on("delete", schedule));
+    this.registerEvent(this.app.vault.on("rename", schedule));
+    this.registerEvent(this.app.metadataCache.on("changed", schedule));
+  }
+
 
   async createDocumentCollection(input: {
     documentId: string;
