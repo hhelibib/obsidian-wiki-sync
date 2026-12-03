@@ -74,7 +74,7 @@ export function pendingPageRecord(input: {
   remotePageId?: string;
   /** Observed remote hash for diagnosis only; must not replace the successful baseline. */
   observedRemoteHash?: string;
-  status: Extract<PageSyncStatus, "conflict" | "remote-changed" | "local-changed" | "error">;
+  status: Extract<PageSyncStatus, "conflict" | "remote-changed" | "local-changed" | "adopt" | "error">;
   message: string;
 }): PageRecord {
   const sameSite = input.previous?.siteId === input.siteId;

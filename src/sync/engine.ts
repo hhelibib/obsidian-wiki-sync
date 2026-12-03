@@ -22,7 +22,7 @@ import {
 } from "../types";
 import type { AssetRecord, DocumentIdentity, PageRecord, SyncItemResult, SyncReport, WikiSyncSettings } from "../types";
 import { buildSyncReport } from "../types";
-import { type ClaimProposal } from "./claim";
+import { excerptForClaim, type ClaimProposal } from "./claim";
 import { hashLocalSyncContent } from "./content-hash";
 import { planMessage } from "./executor";
 import { baselineFromRecord, decideSync } from "./planner";
@@ -46,6 +46,13 @@ export interface SyncFilesOptions {
   pathHints?: Record<string, string>;
   /** User-confirmed claim writes that may push after adopt/conflict, using the hash shown at confirm time. */
   claimWrites?: Record<string, { confirm: true; plannedRemoteHash?: string | null }>;
+  /** When set, stop scheduling further writes after the first error. */
+  failFast?: boolean;
+  /** Approved review hashes that must still match immediately before PATCH. */
+  publishSnapshot?: {
+    hashes: Record<string, string>;
+    rehash: (localPath: string) => Promise<string>;
+  };
 }
 
 export async function syncFiles(
@@ -118,7 +125,9 @@ export async function syncFiles(
       target,
       occupiedPaths: files.map((item) => item.path),
       claimWrite: options?.claimWrites?.[note.file.path],
+      publishSnapshot: options?.publishSnapshot,
     }));
+    if (options?.failFast && items[items.length - 1]?.action === "error") break;
   }
 
   return buildSyncReport(startedAt, ignored, items);
@@ -187,6 +196,10 @@ async function syncOne(
     target: ResolvedSyncTarget;
     occupiedPaths: string[];
     claimWrite?: { confirm: true; plannedRemoteHash?: string | null };
+    publishSnapshot?: {
+      hashes: Record<string, string>;
+      rehash: (localPath: string) => Promise<string>;
+    };
   },
 ): Promise<SyncItemResult> {
   const { file, meta } = job;
@@ -352,6 +365,14 @@ async function syncOne(
     };
     if (tags) page.tags = tags.tags;
 
+    if (job.publishSnapshot?.hashes[file.path]) {
+      const expected = job.publishSnapshot.hashes[file.path];
+      const current = await job.publishSnapshot.rehash(file.path);
+      if (current !== expected) {
+        throw new Error(`发布前校验失败：${file.path} 与审核批准哈希不一致，已阻止写入`);
+      }
+    }
+
     const lockId = remote?.id ?? `path:${wikiPath}:${locale}`;
     const writeResult = await withPageWriteLock(siteId, lockId, async () => {
       const check = await revalidateRemoteForWrite({
@@ -486,6 +507,11 @@ export async function inspectClaimTarget(
   if (remote?.id) proposal.remotePageId = remote.id;
   if (remoteHash) proposal.remoteHash = remoteHash;
   if (remote?.title) proposal.remoteTitle = remote.title;
+  if (remote && typeof remote.content === "string") {
+    proposal.remoteContent = remote.content;
+  }
+  proposal.localExcerpt = excerptForClaim(body);
+  proposal.remoteExcerpt = excerptForClaim(proposal.remoteContent);
   return proposal;
 }
 

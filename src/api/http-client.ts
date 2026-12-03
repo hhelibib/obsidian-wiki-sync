@@ -1,10 +1,32 @@
 export class WikiHttpError extends Error {
+  readonly headers?: Record<string, string>;
+  readonly retryAfterMs?: number;
   constructor(
     readonly status: number,
     message: string,
+    headers?: Record<string, string>,
   ) {
     super(message);
+    this.headers = headers;
+    const parsed = parseRetryAfterMs(headers);
+    if (parsed != null) this.retryAfterMs = parsed;
   }
+}
+
+export function parseRetryAfterMs(headers?: Record<string, string> | null): number | undefined {
+  if (!headers) return undefined;
+  let raw: string | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "retry-after" && value.trim()) {
+      raw = value.trim();
+      break;
+    }
+  }
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) return Math.max(0, Number(raw) * 1000);
+  const date = Date.parse(raw);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(0, date - Date.now());
 }
 
 export interface WikiHttpRequest {
@@ -35,6 +57,7 @@ export interface WikiHttpResponse {
   status: number;
   json: unknown;
   text: string;
+  headers?: Record<string, string>;
 }
 
 export type WikiHttpTransport = (request: WikiHttpRequest) => Promise<WikiHttpResponse>;
@@ -57,7 +80,7 @@ export class WikiHttpClient {
     const base = this.baseUrl.replace(/\/+$/, "");
     const response = await this.send(method, `${base}${path}`, body, headers, options);
     if (response.status >= 400) {
-      throw new WikiHttpError(response.status, explainWikiError(readError(response)));
+      throw new WikiHttpError(response.status, explainWikiError(readError(response)), response.headers);
     }
     return (response.json ?? {}) as T;
   }

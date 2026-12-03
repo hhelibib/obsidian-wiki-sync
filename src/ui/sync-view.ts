@@ -57,7 +57,7 @@ export class SyncView extends ItemView {
     if (!preview) {
       section.createEl("p", {
         cls: "wiki-sync-muted",
-        text: "点击「映射预览」可在本地计算每篇笔记的目标路径、版本和语言，不会访问 Wiki.js。",
+        text: "点击「映射预览」只计算路径映射，不会访问 Wiki.js。完整 create/update/skip/conflict 计划需要检查远端；未检查远端时不能把映射命中当作可发布。",
       });
       return;
     }

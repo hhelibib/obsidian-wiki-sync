@@ -76,16 +76,20 @@ export async function retryOnTransientError<T>(run: () => Promise<T>, options: R
       last = error;
       if (!isTransientError(error) || attempt === attempts) throw error;
       if (signal?.aborted) throw abortAsError(signal);
-      await sleep(retryDelayMs(attempt, options));
+      await sleep(retryDelayMs(attempt, options, error));
     }
   }
   throw last;
 }
 
-export function retryDelayMs(attempt: number, options: RetryOptions = {}): number {
+export function retryDelayMs(attempt: number, options: RetryOptions = {}, error?: unknown): number {
   const base = options.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const max = options.maxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
-  return Math.min(max, base * 2 ** (attempt - 1));
+  const fallback = Math.min(max, base * 2 ** (attempt - 1));
+  const fromHeader = error instanceof WikiHttpError ? error.retryAfterMs : undefined;
+  if (fromHeader == null) return fallback;
+  const cap = Math.max(max, 60_000);
+  return Math.min(Math.max(0, fromHeader), cap);
 }
 
 function statusOf(error: unknown): number | undefined {

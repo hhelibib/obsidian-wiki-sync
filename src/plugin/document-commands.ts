@@ -27,6 +27,7 @@ import {
 } from "../documents";
 import {
   applyReviewStale,
+  assertPublishLocalesMatchBatch,
   canPublishWithReview,
   completeReviewedPublish,
   createReviewBatch,
@@ -35,6 +36,7 @@ import {
   hashManifestRevision,
   hashReviewContent,
   latestBatchFor,
+  normalizeLocaleList,
   loadReviewBatches,
   ownershipFromFrontmatter,
   resolveOwnership,
@@ -185,10 +187,12 @@ export async function publishDocumentVersion(plugin: WikiSyncHost,
       );
     }
 
-    let batch = latestBatchFor(plugin.reviewBatches, documentId.trim(), versionId.trim());
+    const publishLocales = options?.locales && options.locales.length > 0 ? normalizeLocaleList(options.locales) : undefined;
+    let batch = latestBatchFor(plugin.reviewBatches, documentId.trim(), versionId.trim(), publishLocales);
     if (plugin.settings.requireReviewBeforeVersionPublish && batch) {
+      assertPublishLocalesMatchBatch(batch, publishLocales ?? batch.locales);
       const currentHashes = await currentReviewHashes(plugin, notes);
-      const revision = await hashManifestRevision(loaded.manifest, versionId.trim(), options?.locales);
+      const revision = await hashManifestRevision(loaded.manifest, versionId.trim(), batch.locales ?? publishLocales);
       const freshness = evaluateReviewFreshness({ batch, currentHashes, manifestRevision: revision });
       if (!freshness.fresh) {
         batch = applyReviewStale(batch, freshness);
@@ -217,11 +221,28 @@ export async function publishDocumentVersion(plugin: WikiSyncHost,
       for (const note of notes) {
         if (note.remotePath) pathHints[note.localPath] = note.remotePath;
       }
+      const approvedHashes = batch && (batch.status === "approved" || batch.status === "published")
+        ? Object.fromEntries(batch.items.map((item) => [item.localPath, item.approvedHash ?? item.submittedHash ?? ""]).filter((entry) => entry[1]))
+        : undefined;
       const report = await syncFiles(plugin.app, plugin.settings, {
         records: plugin.records,
         assets: plugin.assets,
         persist: () => plugin.persist(),
-      }, files, { mappingConfig: mapping.config, pathHints });
+      }, files, {
+        mappingConfig: mapping.config,
+        pathHints,
+        failFast: true,
+        publishSnapshot: approvedHashes
+          ? {
+              hashes: approvedHashes,
+              rehash: async (localPath: string) => {
+                const note = notes.find((item) => item.localPath === localPath);
+                if (!note) throw new Error(`发布快照中找不到 ${localPath}`);
+                return hashNoteForReview(plugin, note);
+              },
+            }
+          : undefined,
+      });
       plugin.lastReport = await recordSyncOperator(plugin, report);
       await plugin.persist();
       const outcome = applyVersionPublishResult(loaded.manifest, {
@@ -233,9 +254,9 @@ export async function publishDocumentVersion(plugin: WikiSyncHost,
       });
       await saveDocumentManifest(vault, outcome.manifest);
       plugin.lastVersionOutcome = outcome;
-      const batch = latestBatchFor(plugin.reviewBatches, documentId.trim(), versionId.trim());
-      if (batch && (batch.status === "approved" || batch.status === "published")) {
-        const completed = completeReviewedPublish(batch, outcome.success);
+      const publishedBatch = latestBatchFor(plugin.reviewBatches, documentId.trim(), versionId.trim(), publishLocales ?? batch?.locales);
+      if (publishedBatch && (publishedBatch.status === "approved" || publishedBatch.status === "published")) {
+        const completed = completeReviewedPublish(publishedBatch, outcome.success);
         await saveReviewBatch(vault, completed);
         await plugin.refreshReviews();
       }
@@ -261,12 +282,12 @@ export async function refreshReviews(plugin: WikiSyncHost): Promise<ReviewBatch[
     return plugin.reviewBatches;
   }
 
-export async function submitVersionReview(plugin: WikiSyncHost, documentId: string, versionId: string): Promise<ReviewBatch> {
+export async function submitVersionReview(plugin: WikiSyncHost, documentId: string, versionId: string, options?: { locales?: string[] }): Promise<ReviewBatch> {
     await plugin.refreshDocuments();
     await plugin.refreshReviews();
     const loaded = plugin.documentManifests.find((item) => item.manifest.documentId === documentId.trim());
     if (!loaded) throw new Error(`找不到文档 ${documentId}`);
-    const notes = notesForVersionPublish(loaded.manifest, versionId.trim());
+    const notes = notesForVersionPublish(loaded.manifest, versionId.trim(), options?.locales);
     if (notes.length === 0) throw new Error(`版本 ${versionId} 没有可审核的笔记`);
     const existing = notes
       .map((note) => note.localPath)
@@ -303,10 +324,10 @@ export async function submitVersionReview(plugin: WikiSyncHost, documentId: stri
       id: `${documentId.trim()}-${versionId.trim()}-${Date.now()}`,
       documentId: documentId.trim(),
       versionId: versionId.trim(),
-      locales: [...new Set(notes.map((note) => note.locale))],
+      locales: normalizeLocaleList(options?.locales ?? notes.map((note) => note.locale)),
       items,
       requestedBy: await resolveOperator(plugin),
-      manifestRevision: await hashManifestRevision(loaded.manifest, versionId.trim()),
+      manifestRevision: await hashManifestRevision(loaded.manifest, versionId.trim(), options?.locales),
     });
     await saveReviewBatch(documentVault(plugin), batch);
     await plugin.refreshReviews();

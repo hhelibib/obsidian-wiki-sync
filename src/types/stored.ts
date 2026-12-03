@@ -24,9 +24,9 @@ export const DEFAULT_SETTINGS: WikiSyncSettings = {
   requireReviewBeforeVersionPublish: false,
 };
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
-export type PageSyncStatus = "synced" | "local-changed" | "remote-changed" | "conflict" | "error";
+export type PageSyncStatus = "synced" | "local-changed" | "remote-changed" | "conflict" | "adopt" | "error";
 
 export interface PageRecord {
   identity: DocumentIdentity;
@@ -64,4 +64,6 @@ export interface StoredData {
   records: Record<string, PageRecord>;
   assets: Record<string, AssetRecord>;
   syncHistory?: SyncHistoryEntry[];
+  /** Secondary index: siteId+pageId or siteId+pageKey -> current localPath. */
+  identityIndex?: Record<string, string>;
 }

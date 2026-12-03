@@ -1,5 +1,6 @@
 import { legacyDocumentIdentity, parseDocumentIdentity } from "../types/identity";
 import { sanitizeOperator } from "../collaboration/operator";
+import { buildIdentityIndex } from "./identity-index";
 import {
   DEFAULT_SETTINGS,
   SCHEMA_VERSION,
@@ -11,7 +12,7 @@ import {
   type WikiSyncSettings,
 } from "../types";
 
-const PAGE_STATUSES: readonly PageSyncStatus[] = ["synced", "local-changed", "remote-changed", "conflict", "error"];
+const PAGE_STATUSES: readonly PageSyncStatus[] = ["synced", "local-changed", "remote-changed", "conflict", "adopt", "error"];
 
 export interface MigrationResult {
   data: StoredData;
@@ -20,7 +21,7 @@ export interface MigrationResult {
 }
 
 /**
- * Upgrade plugin data to `schemaVersion` 1.
+ * Upgrade plugin data to the current `schemaVersion`.
  * Legacy records are path-keyed and use `wikiPath`, `pageId`, `contentHash`,
  * and `lastSyncTime`. The token is copied through untouched; SecretStorage
  * adoption stays in the plugin load path.
@@ -40,7 +41,8 @@ export function migrateStoredData(raw: unknown): MigrationResult {
 
   const records = migrateRecords(raw.records);
   const history = migrateHistory(raw.syncHistory);
-  const changed = version !== SCHEMA_VERSION || records.changed || history.changed;
+  const identityIndex = buildIdentityIndex(records.records);
+  const changed = version !== SCHEMA_VERSION || records.changed || history.changed || !isRecord(raw.identityIndex);
 
   return {
     data: {
@@ -48,6 +50,7 @@ export function migrateStoredData(raw: unknown): MigrationResult {
       settings: mergeSettings(raw.settings),
       records: records.records,
       assets: copyAssets(raw.assets),
+      identityIndex,
       ...(history.entries ? { syncHistory: history.entries } : {}),
     },
     changed,

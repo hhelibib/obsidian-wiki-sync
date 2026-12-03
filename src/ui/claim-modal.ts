@@ -1,36 +1,42 @@
 import { Modal, Notice, Setting, type App } from "obsidian";
-import type { ClaimChoice, ClaimProposal } from "../sync/claim";
+import { excerptForClaim, type ClaimChoice, type ClaimProposal } from "../sync/claim";
 import type { SyncOperator } from "../types";
 
 export interface ClaimModalContext {
   proposal: ClaimProposal;
   currentOperator?: SyncOperator;
   lastIdentifiedOperator?: SyncOperator;
+  unsavedLocalChanges?: boolean;
 }
 
 /**
- * Ask the user how to re-establish a device baseline for a remote page.
- * Accepting remote never overwrites the local note or pulls Wiki.js content.
+ * Ask the user how to resolve a local/remote divergence.
+ * "从远端覆盖本地" downloads Wiki.js source after a second confirmation.
+ * "仅记录当前状态" never marks the page as synced.
  */
 export class ClaimModal extends Modal {
   private confirmLocal = false;
+  private confirmRemoteOverwrite = false;
 
   constructor(
     app: App,
     private readonly context: ClaimModalContext,
-    private readonly onChoose: (choice: ClaimChoice, confirmOverwriteRemote: boolean) => void | Promise<void>,
+    private readonly onChoose: (
+      choice: ClaimChoice,
+      flags: { confirmOverwriteRemote: boolean; confirmOverwriteLocal: boolean },
+    ) => void | Promise<void>,
   ) {
     super(app);
   }
 
   onOpen(): void {
     const { contentEl } = this;
-    const { proposal, currentOperator, lastIdentifiedOperator } = this.context;
+    const { proposal, currentOperator, lastIdentifiedOperator, unsavedLocalChanges } = this.context;
     contentEl.empty();
-    contentEl.createEl("h3", { text: "认领远端页面 / 建立同步基线" });
+    contentEl.createEl("h3", { text: "认领远端页面 / 处理差异" });
     contentEl.createEl("p", {
       cls: "wiki-sync-muted",
-      text: "这只会更新本机同步记录，不会从 Wiki.js 把完整笔记拉回 Obsidian。以远端为准不会覆盖本地笔记；以本地为准会把本地内容推送到 Wiki.js。",
+      text: "「从远端覆盖本地」会把 Wiki.js 正文写入当前笔记，需二次确认。「仅记录当前状态（不拉取）」只记下两端现状并保持保护状态，不会把内容仍不同的笔记标成已同步。「以本地为准」会把本地内容推送到 Wiki.js。",
     });
 
     const list = contentEl.createEl("ul", { cls: "wiki-sync-log" });
@@ -50,13 +56,35 @@ export class ClaimModal extends Modal {
     if (lastIdentifiedOperator) {
       list.createEl("li", { text: `上次识别用户（仅供展示）：${formatOperator(lastIdentifiedOperator)}` });
     }
-
-    if (!proposal.remotePageId || !proposal.remoteHash) {
+    if (unsavedLocalChanges) {
       contentEl.createEl("p", {
         cls: "wiki-sync-error",
-        text: "无法读取远端页面或内容哈希，因此不能选择「以远端为准」。",
+        text: "当前笔记有未保存的修改。请先保存或放弃编辑后，才能从远端覆盖本地。",
       });
     }
+
+    const canOverwrite = Boolean(proposal.remotePageId && proposal.remoteContent != null && !unsavedLocalChanges);
+    if (!proposal.remotePageId || proposal.remoteContent == null) {
+      contentEl.createEl("p", {
+        cls: "wiki-sync-error",
+        text: "无法读取远端页面或正文源码，因此不能选择「从远端覆盖本地」。",
+      });
+    }
+
+    const diff = contentEl.createDiv({ cls: "wiki-sync-claim-diff" });
+    diff.createEl("h4", { text: "内容摘要" });
+    diff.createEl("p", { text: `本地：${proposal.localExcerpt ?? excerptForClaim("")}` });
+    diff.createEl("p", { text: `远端：${proposal.remoteExcerpt ?? excerptForClaim(proposal.remoteContent)}` });
+
+    new Setting(contentEl)
+      .setName("我确认要用远端正文覆盖当前笔记")
+      .setDesc("只有勾选后，「从远端覆盖本地」才会执行。这是二次确认。")
+      .addToggle((toggle) => {
+        toggle.setValue(false);
+        toggle.onChange((value) => {
+          this.confirmRemoteOverwrite = value;
+        });
+      });
 
     new Setting(contentEl)
       .setName("我确认要用本地内容覆盖 Wiki.js 上的页面")
@@ -71,8 +99,21 @@ export class ClaimModal extends Modal {
     const actions = contentEl.createDiv({ cls: "wiki-sync-actions" });
     new Setting(actions)
       .addButton((button) => {
-        button.setButtonText("以远端为准").setDisabled(!proposal.remotePageId || !proposal.remoteHash).onClick(() => {
-          void this.choose("accept-remote", false);
+        button
+          .setButtonText("从远端覆盖本地")
+          .setCta()
+          .setDisabled(!canOverwrite)
+          .onClick(() => {
+            if (!this.confirmRemoteOverwrite) {
+              new Notice("请先勾选二次确认：从远端覆盖本地会改写当前笔记");
+              return;
+            }
+            void this.choose("overwrite-local-from-remote", { confirmOverwriteRemote: false, confirmOverwriteLocal: true });
+          });
+      })
+      .addButton((button) => {
+        button.setButtonText("仅记录当前状态（不拉取）").onClick(() => {
+          void this.choose("record-state-only", { confirmOverwriteRemote: false, confirmOverwriteLocal: false });
         });
       })
       .addButton((button) => {
@@ -81,12 +122,12 @@ export class ClaimModal extends Modal {
             new Notice("请先勾选二次确认：以本地为准会覆盖远端页面");
             return;
           }
-          void this.choose("accept-local", true);
+          void this.choose("accept-local", { confirmOverwriteRemote: true, confirmOverwriteLocal: false });
         });
       })
       .addButton((button) => {
         button.setButtonText("暂不处理").onClick(() => {
-          void this.choose("defer", false);
+          void this.choose("defer", { confirmOverwriteRemote: false, confirmOverwriteLocal: false });
         });
       });
   }
@@ -95,9 +136,12 @@ export class ClaimModal extends Modal {
     this.contentEl.empty();
   }
 
-  private async choose(choice: ClaimChoice, confirmOverwriteRemote: boolean): Promise<void> {
+  private async choose(
+    choice: ClaimChoice,
+    flags: { confirmOverwriteRemote: boolean; confirmOverwriteLocal: boolean },
+  ): Promise<void> {
     try {
-      await this.onChoose(choice, confirmOverwriteRemote);
+      await this.onChoose(choice, flags);
       this.close();
     } catch (error) {
       new Notice(error instanceof Error ? error.message : String(error));

@@ -96,17 +96,22 @@ export function decideSync(input: DecideSyncInput): SyncPlanItem {
 function lockUnresolvedPending(input: DecideSyncInput, plan: SyncPlanItem): SyncPlanItem {
   if (!isUnresolvedPending(input.previousStatus)) return plan;
   if (plan.action === "update" || plan.action === "create" || plan.action === "skip") {
+    const locked = input.previousStatus === "remote-changed"
+      ? "remote-changed"
+      : input.previousStatus === "adopt"
+        ? "adopt"
+        : "conflict";
     return {
       ...plan,
-      action: input.previousStatus === "remote-changed" ? "remote-changed" : "conflict",
+      action: locked,
       reason: "unresolved-pending",
     };
   }
   return plan;
 }
 
-function isUnresolvedPending(status: PageSyncStatus | undefined): status is Extract<PageSyncStatus, "conflict" | "remote-changed"> {
-  return status === "conflict" || status === "remote-changed";
+function isUnresolvedPending(status: PageSyncStatus | undefined): status is Extract<PageSyncStatus, "conflict" | "remote-changed" | "adopt"> {
+  return status === "conflict" || status === "remote-changed" || status === "adopt";
 }
 
 

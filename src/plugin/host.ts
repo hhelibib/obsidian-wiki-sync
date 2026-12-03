@@ -4,6 +4,7 @@ import type { LoadedDocumentManifest, VersionPublishOutcome } from "../documents
 import type { ReviewBatch, SyncOperator } from "../collaboration";
 import type { VaultMappingPreview } from "../mapping/preview";
 import type { StoredData, SyncReport, WikiSyncSettings } from "../types";
+import type { SyncPlan } from "../sync/sync-plan";
 
 /**
  * Stable in-plugin host surface used by command modules.
@@ -19,6 +20,7 @@ export interface WikiSyncHost {
   lastReport: SyncReport | null;
   lastMappingPreview: VaultMappingPreview | null;
   lastConversionPreview: ConversionPreviewResult | null;
+  lastSyncPlan: SyncPlan | null;
   documentManifests: LoadedDocumentManifest[];
   lastVersionOutcome: VersionPublishOutcome | null;
   reviewBatches: ReviewBatch[];

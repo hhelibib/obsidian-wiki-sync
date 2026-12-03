@@ -80,4 +80,27 @@ describe("retryOnTransientError", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(calls).toBe(0);
   });
+
+  it("uses Retry-After seconds instead of the exponential fallback", async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const error = new WikiHttpError(429, "slow down", { "Retry-After": "3" });
+    const value = await retryOnTransientError(
+      async () => {
+        calls += 1;
+        if (calls === 1) throw error;
+        return "ok";
+      },
+      {
+        attempts: 2,
+        baseDelayMs: 200,
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      },
+    );
+    expect(value).toBe("ok");
+    expect(delays).toEqual([3000]);
+    expect(retryDelayMs(1, { baseDelayMs: 200 }, error)).toBe(3000);
+  });
 });

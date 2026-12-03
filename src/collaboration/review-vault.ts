@@ -114,8 +114,21 @@ export async function saveReviewBatch(vault: DocumentVault, batch: ReviewBatch):
   return path;
 }
 
-export function latestBatchFor(batches: ReviewBatch[], documentId: string, versionId: string): ReviewBatch | undefined {
-  return batches.find((batch) => batch.documentId === documentId && batch.versionId === versionId);
+export function latestBatchFor(batches: ReviewBatch[], documentId: string, versionId: string, locales?: string[]): ReviewBatch | undefined {
+  const matches = batches.filter((batch) => batch.documentId === documentId && batch.versionId === versionId);
+  if (locales && locales.length > 0) {
+    const wanted = [...new Set(locales.map((item) => item.trim()).filter(Boolean))].sort().join("|");
+    const scoped = matches.filter((batch) => {
+      const have = [...new Set((batch.locales ?? []).map((item) => item.trim()).filter(Boolean))].sort().join("|");
+      return have === wanted;
+    });
+    return pickLatest(scoped);
+  }
+  return pickLatest(matches);
+}
+
+function pickLatest(batches: ReviewBatch[]): ReviewBatch | undefined {
+  return [...batches].sort((left, right) => (right.reviewedAt ?? right.requestedAt ?? 0) - (left.reviewedAt ?? left.requestedAt ?? 0))[0];
 }
 
 function optionalString(value: unknown): string | undefined {

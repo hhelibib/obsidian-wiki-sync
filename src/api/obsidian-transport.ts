@@ -19,6 +19,7 @@ export const obsidianTransport: WikiHttpTransport = async (request) => {
       status: response.status,
       json: response.json,
       text: response.text ?? "",
+      headers: (response as { headers?: Record<string, string> }).headers ?? {},
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

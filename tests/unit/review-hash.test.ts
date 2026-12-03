@@ -181,4 +181,47 @@ versions:
       items: [{ localPath: "a.md", submittedHash: "abc", approvedHash: "abc" }],
     });
   });
+
+  it("does not treat pages outside the batch as missing hashes", async () => {
+    const enHash = await hashReviewContent(reviewHashInputFromMarkdown("docs/kotlin/2.3/en/intro.md", baseMarkdown));
+    const batch = decideReviewBatch(
+      createReviewBatch({
+        id: "en-only",
+        documentId: "kotlin",
+        versionId: "2.3",
+        locales: ["en"],
+        items: [{ localPath: "docs/kotlin/2.3/en/intro.md", locale: "en", submittedHash: enHash }],
+      }),
+      "approved",
+      { name: "Bea" },
+    );
+    const freshness = evaluateReviewFreshness({
+      batch,
+      currentHashes: { "docs/kotlin/2.3/en/intro.md": enHash },
+    });
+    expect(freshness).toMatchObject({ fresh: true, reason: "hashes-match" });
+  });
+
+  it("marks incomplete input when a batch item is missing from currentHashes", async () => {
+    const enHash = await hashReviewContent(reviewHashInputFromMarkdown("docs/kotlin/2.3/en/intro.md", baseMarkdown));
+    const batch = decideReviewBatch(
+      createReviewBatch({
+        id: "en-only",
+        items: [
+          { localPath: "docs/kotlin/2.3/en/intro.md", locale: "en", submittedHash: enHash },
+          { localPath: "docs/kotlin/2.3/zh-CN/intro.md", locale: "zh-CN", submittedHash: "locked" },
+        ],
+        locales: ["en", "zh-CN"],
+      }),
+      "approved",
+      { name: "Bea" },
+    );
+    const freshness = evaluateReviewFreshness({
+      batch,
+      currentHashes: { "docs/kotlin/2.3/en/intro.md": enHash },
+    });
+    expect(freshness.fresh).toBe(false);
+    expect(freshness.reason).toBe("incomplete-input");
+    expect(freshness.staleItems).toEqual(["docs/kotlin/2.3/zh-CN/intro.md"]);
+  });
 });

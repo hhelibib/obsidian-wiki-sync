@@ -120,6 +120,7 @@ export function evaluateReviewFreshness(input: {
       staleReason: "版本清单已变化，需重新提交审核",
     };
   }
+  const missingInput: string[] = [];
   for (const item of input.batch.items) {
     const locked = item.approvedHash ?? item.submittedHash;
     if (!locked) {
@@ -127,7 +128,19 @@ export function evaluateReviewFreshness(input: {
       continue;
     }
     const current = input.currentHashes[item.localPath];
-    if (!current || current !== locked) staleItems.push(item.localPath);
+    if (!current) {
+      missingInput.push(item.localPath);
+      continue;
+    }
+    if (current !== locked) staleItems.push(item.localPath);
+  }
+  if (missingInput.length > 0) {
+    return {
+      fresh: false,
+      reason: "incomplete-input",
+      staleItems: missingInput,
+      staleReason: "审核校验输入不完整：批次内页面缺少当前哈希，不能当作内容已变化或审核过期",
+    };
   }
   if (staleItems.length > 0) {
     const missingLock = input.batch.items.some((item) => !item.approvedHash && !item.submittedHash);
@@ -141,6 +154,25 @@ export function evaluateReviewFreshness(input: {
     };
   }
   return { fresh: true, reason: "hashes-match", staleItems: [] };
+}
+
+export function normalizeLocaleList(locales?: string[]): string[] {
+  return [...new Set((locales ?? []).map((item) => item.trim()).filter(Boolean))].sort();
+}
+
+export function localesMatch(left?: string[], right?: string[]): boolean {
+  const a = normalizeLocaleList(left);
+  const b = normalizeLocaleList(right);
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+export function assertPublishLocalesMatchBatch(batch: { locales?: string[] }, publishLocales?: string[]): void {
+  if (!batch.locales || batch.locales.length === 0) return;
+  const expected = normalizeLocaleList(batch.locales);
+  const actual = normalizeLocaleList(publishLocales ?? batch.locales);
+  if (!localesMatch(expected, actual)) {
+    throw new Error("发布语言范围与已批准审核批次不一致，需按相同 Locale 范围重新提交审核");
+  }
 }
 
 export function applyReviewStale(batch: ReviewBatch, freshness: ReviewFreshness): ReviewBatch {

@@ -5,6 +5,7 @@ import type { VaultMappingPreview } from "./mapping/preview";
 import { WikiSyncSettingTab } from "./settings";
 import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage } from "./token-store";
 import { migrateStoredData } from "./storage/migrate";
+import { buildIdentityIndex } from "./storage/identity-index";
 import type { LoadedDocumentManifest, VersionPublishOutcome } from "./documents";
 import type { ReviewBatch, SyncOperator } from "./collaboration";
 import { DEFAULT_SETTINGS, SCHEMA_VERSION, type StoredData, type SyncReport, type WikiSyncSettings } from "./types";
@@ -23,6 +24,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
   lastReport: SyncReport | null = null;
   lastMappingPreview: VaultMappingPreview | null = null;
   lastConversionPreview: ConversionPreviewResult | null = null;
+  lastSyncPlan = null;
   documentManifests: LoadedDocumentManifest[] = [];
   lastVersionOutcome: VersionPublishOutcome | null = null;
   reviewBatches: ReviewBatch[] = [];
@@ -157,6 +159,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       assets: this.assets,
     };
     if (this.syncHistory) data.syncHistory = this.syncHistory;
+    data.identityIndex = buildIdentityIndex(this.records);
     await this.saveData(data);
   }
 

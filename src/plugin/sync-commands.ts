@@ -1,4 +1,4 @@
-import { Notice, TFile } from "obsidian";
+import { MarkdownView, Notice, TFile } from "obsidian";
 import { WikiJsClient } from "../api/wiki-client";
 import type { ConversionPreviewResult } from "../content/convert-preview";
 import { parseMarkdownFrontmatter } from "../content/frontmatter";
@@ -7,7 +7,7 @@ import { stripMarkdownFrontmatter } from "../content/sections";
 import { MAX_ASSET_BYTES, type LinkContext, resolveMarkdownLink, resolveWikiLink } from "../sync/links";
 import { applyMappingDefaults, loadVaultMappingConfig } from "../mapping/vault";
 import { buildMappingPreview as computeVaultMappingPreview, type PreviewNoteInput, type VaultMappingPreview } from "../mapping/preview";
-import { applyClaimDecision } from "../sync/claim";
+import { applyClaimDecision, buildSyncedRecordAfterOverwrite, claimOverwriteMarkdown } from "../sync/claim";
 import { inspectClaimTarget, syncFiles } from "../sync/engine";
 import { resolveSyncTargets } from "../sync/resolve-targets";
 import { ClaimModal } from "../ui/claim-modal";
@@ -220,18 +220,56 @@ export async function claimActiveNote(plugin: WikiSyncHost): Promise<void> {
       }, file, target, client, site);
       const current = await resolveCurrentOperator(plugin);
       notice.hide();
+      const unsavedLocalChanges = hasUnsavedChanges(plugin.app, file);
       new ClaimModal(plugin.app, {
         proposal,
         currentOperator: current.operatorVerified ? current.operator : undefined,
         lastIdentifiedOperator: plugin.lastOperator ?? undefined,
-      }, async (choice, confirmOverwriteRemote) => {
-        const decision = applyClaimDecision({ proposal, choice, confirmOverwriteRemote });
+        unsavedLocalChanges,
+      }, async (choice, flags) => {
+        const decision = applyClaimDecision({
+          proposal,
+          choice,
+          confirmOverwriteRemote: flags.confirmOverwriteRemote,
+          confirmOverwriteLocal: flags.confirmOverwriteLocal,
+          unsavedLocalChanges,
+        });
         if (decision.choice === "defer") {
           new Notice(decision.message);
           return;
         }
-        if (decision.choice === "accept-remote") {
+        if (decision.choice === "record-state-only") {
           plugin.records[proposal.localPath] = decision.record;
+          await plugin.persist();
+          new Notice(decision.message);
+          plugin.refreshView();
+          return;
+        }
+        if (decision.choice === "overwrite-local-from-remote") {
+          if (proposal.remoteContent == null) throw new Error("无法读取远端正文，不能覆盖本地");
+          const markdown = claimOverwriteMarkdown({
+            remoteContent: proposal.remoteContent,
+            localMarkdown: await plugin.app.vault.read(file),
+            remotePath: proposal.remotePath,
+            locale: proposal.locale,
+            remotePageId: proposal.remotePageId,
+            siteId: proposal.siteId,
+            title: proposal.remoteTitle,
+          });
+          await plugin.app.vault.modify(file, markdown);
+          const after = await inspectClaimTarget(plugin.app, plugin.settings, {
+            records: plugin.records,
+            assets: plugin.assets,
+            persist: () => plugin.persist(),
+          }, file, target, client, site);
+          if (!after.remotePageId || !after.remoteHash) {
+            throw new Error("已写入本地，但无法计算远端哈希，未把记录标为已同步");
+          }
+          plugin.records[proposal.localPath] = buildSyncedRecordAfterOverwrite({
+            proposal: after,
+            localHash: after.localHash,
+            remoteHash: after.remoteHash,
+          });
           await plugin.persist();
           new Notice(decision.message);
           plugin.refreshView();
@@ -285,3 +323,16 @@ export async function touchTranslationsFromReport(plugin: WikiSyncHost, report: 
     }
     if (plugin.documentManifests.length > 0) await plugin.refreshDocuments();
   }
+
+function hasUnsavedChanges(app: import("obsidian").App, file: TFile): boolean {
+  const leaves = app.workspace.getLeavesOfType("markdown");
+  for (const leaf of leaves) {
+    const view = leaf.view;
+    if (!(view instanceof MarkdownView) || view.file?.path !== file.path) continue;
+    const buffer = view.editor?.getValue();
+    if (typeof buffer !== "string") continue;
+    const saved = (view as MarkdownView & { data?: string }).data;
+    if (typeof saved === "string") return buffer !== saved;
+  }
+  return false;
+}
