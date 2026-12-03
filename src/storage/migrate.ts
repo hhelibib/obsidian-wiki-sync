@@ -1,6 +1,7 @@
 import { legacyDocumentIdentity, parseDocumentIdentity } from "../types/identity";
 import { sanitizeOperator } from "../collaboration/operator";
 import { buildIdentityIndex } from "./identity-index";
+import { parsePullRecords } from "../pull/records";
 import {
   DEFAULT_SETTINGS,
   SCHEMA_VERSION,
@@ -42,6 +43,7 @@ export function migrateStoredData(raw: unknown): MigrationResult {
   const records = migrateRecords(raw.records);
   const history = migrateHistory(raw.syncHistory);
   const identityIndex = buildIdentityIndex(records.records);
+  const pullRecords = parsePullRecords(raw.pullRecords);
   const changed = version !== SCHEMA_VERSION || records.changed || history.changed || !isRecord(raw.identityIndex);
 
   return {
@@ -51,6 +53,7 @@ export function migrateStoredData(raw: unknown): MigrationResult {
       records: records.records,
       assets: copyAssets(raw.assets),
       identityIndex,
+      pullRecords,
       ...(history.entries ? { syncHistory: history.entries } : {}),
     },
     changed,

@@ -1,6 +1,7 @@
 import type { SyncOperator } from "./collaboration";
 import type { DocumentIdentity } from "./identity";
 import type { SyncHistoryEntry } from "./sync";
+import type { PullRecord } from "./pull";
 
 export interface WikiSyncSettings {
   baseUrl: string;
@@ -24,7 +25,7 @@ export const DEFAULT_SETTINGS: WikiSyncSettings = {
   requireReviewBeforeVersionPublish: false,
 };
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export type PageSyncStatus = "synced" | "local-changed" | "remote-changed" | "conflict" | "adopt" | "error";
 
@@ -66,4 +67,6 @@ export interface StoredData {
   syncHistory?: SyncHistoryEntry[];
   /** Secondary index: siteId+pageId or siteId+pageKey -> current localPath. */
   identityIndex?: Record<string, string>;
+  /** Device-private pull baselines. Not written to shared .wiki-sync YAML. */
+  pullRecords?: Record<string, PullRecord>;
 }

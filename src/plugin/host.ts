@@ -5,6 +5,7 @@ import type { ReviewBatch, SyncOperator } from "../collaboration";
 import type { VaultMappingPreview } from "../mapping/preview";
 import type { StoredData, SyncReport, WikiSyncSettings } from "../types";
 import type { SyncPlan } from "../sync/sync-plan";
+import type { PullPlan, PullRecord, PullReport } from "../types/pull";
 
 /**
  * Stable in-plugin host surface used by command modules.
@@ -21,12 +22,18 @@ export interface WikiSyncHost {
   lastMappingPreview: VaultMappingPreview | null;
   lastConversionPreview: ConversionPreviewResult | null;
   lastSyncPlan: SyncPlan | null;
+  pullRecords: Record<string, PullRecord>;
+  lastPullPlan: PullPlan | null;
+  lastPullReport: PullReport | null;
+  lastPullContents: Map<string, string> | null;
+  pulling: boolean;
   documentManifests: LoadedDocumentManifest[];
   lastVersionOutcome: VersionPublishOutcome | null;
   reviewBatches: ReviewBatch[];
   lastOperator: SyncOperator | null;
   syncing: boolean;
   activateView(): Promise<void>;
+  activatePullView(): Promise<void>;
   persist(): Promise<void>;
   refreshView(): void;
   refreshVersionView(): void;

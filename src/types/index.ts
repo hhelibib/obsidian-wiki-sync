@@ -47,3 +47,15 @@ export type {
   SyncOperator,
 } from "./collaboration";
 export { ALLOWED_REVIEW_TRANSITIONS, RECOMMENDED_PUBLISH_FLOW, REVIEW_STATUSES, reservedGitWorkflow } from "./collaboration";
+
+export type {
+  LocaleLayout,
+  PullAction,
+  PullItemResult,
+  PullPlan,
+  PullPlanItem,
+  PullRecord,
+  PullReport,
+  PullRequest,
+  PullResolution,
+} from "./pull";

@@ -7,10 +7,13 @@ import { adoptLegacyToken, settingsForSave, storeToken, type TokenSecretStorage 
 import { migrateStoredData } from "./storage/migrate";
 import { buildIdentityIndex } from "./storage/identity-index";
 import type { LoadedDocumentManifest, VersionPublishOutcome } from "./documents";
+import type { PullPlan, PullRecord, PullReport } from "./types/pull";
 import type { ReviewBatch, SyncOperator } from "./collaboration";
 import { DEFAULT_SETTINGS, SCHEMA_VERSION, type StoredData, type SyncReport, type WikiSyncSettings } from "./types";
 import { SYNC_VIEW_TYPE, SyncView } from "./ui/sync-view";
 import { VERSION_VIEW_TYPE, VersionView } from "./ui/version-view";
+import { PULL_VIEW_TYPE, PullView } from "./ui/pull-view";
+import * as pullCommands from "./plugin/pull-commands";
 import * as syncCommands from "./plugin/sync-commands";
 import * as documentCommands from "./plugin/document-commands";
 import { buildDiagnosticExport, renderDiagnosticMarkdown } from "./plugin/diagnostics";
@@ -25,6 +28,11 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
   lastMappingPreview: VaultMappingPreview | null = null;
   lastConversionPreview: ConversionPreviewResult | null = null;
   lastSyncPlan = null;
+  pullRecords: Record<string, PullRecord> = {};
+  lastPullPlan: PullPlan | null = null;
+  lastPullReport: PullReport | null = null;
+  lastPullContents: Map<string, string> | null = null;
+  pulling = false;
   documentManifests: LoadedDocumentManifest[] = [];
   lastVersionOutcome: VersionPublishOutcome | null = null;
   reviewBatches: ReviewBatch[] = [];
@@ -44,8 +52,12 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     }
     this.registerView(SYNC_VIEW_TYPE, (leaf) => new SyncView(leaf, this));
     this.registerView(VERSION_VIEW_TYPE, (leaf) => new VersionView(leaf, this));
-    this.addRibbonIcon("upload", "Wiki.js 同步", () => {
+    this.registerView(PULL_VIEW_TYPE, (leaf) => new PullView(leaf, this));
+    this.addRibbonIcon("upload", "推送到 Wiki.js", () => {
       void this.activateView();
+    });
+    this.addRibbonIcon("download", "从 Wiki.js 拉取", () => {
+      void this.activatePullView();
     });
     this.addCommand({
       id: "open-sync-view",
@@ -97,6 +109,13 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       },
     });
     this.addCommand({
+      id: "open-pull-view",
+      name: "打开从 Wiki.js 拉取面板",
+      callback: () => {
+        void this.activatePullView();
+      },
+    });
+    this.addCommand({
       id: "export-diagnostics",
       name: "导出脱敏诊断信息",
       callback: () => {
@@ -110,6 +129,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     this.records = migrated.data.records;
     this.assets = migrated.data.assets;
     this.syncHistory = migrated.data.syncHistory;
+    this.pullRecords = migrated.data.pullRecords ?? {};
     const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };
     let stripLegacy = false;
     try {
@@ -160,6 +180,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     };
     if (this.syncHistory) data.syncHistory = this.syncHistory;
     data.identityIndex = buildIdentityIndex(this.records);
+    data.pullRecords = this.pullRecords;
     await this.saveData(data);
   }
 
@@ -292,6 +313,26 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     await this.app.workspace.revealLeaf(leaf);
   }
 
+
+
+  async activatePullView(): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(PULL_VIEW_TYPE);
+    if (existing.length > 0) {
+      await this.app.workspace.revealLeaf(existing[0]);
+      for (const leaf of existing) {
+        const view = leaf.view;
+        if (view instanceof PullView) view.render();
+      }
+      return;
+    }
+    const leaf = this.app.workspace.getRightLeaf(false);
+    if (!leaf) {
+      new Notice("无法打开拉取面板");
+      return;
+    }
+    await leaf.setViewState({ type: PULL_VIEW_TYPE, active: true });
+    await this.app.workspace.revealLeaf(leaf);
+  }
 
   async createDocumentCollection(input: {
     documentId: string;
