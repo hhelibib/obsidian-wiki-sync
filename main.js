@@ -1514,6 +1514,90 @@ function isStatus(value) {
   return value === "pulled" || value === "local-changed" || value === "remote-changed" || value === "conflict" || value === "remote-missing" || value === "error";
 }
 
+// src/sync/state.ts
+function documentSyncKey(siteId, pageKey, locale) {
+  return `${siteId}::${pageKey}::${locale}`;
+}
+function pageKeyFromIdentity(identity) {
+  return identity.pageKey || `${identity.documentId}/${identity.version}/${identity.locale}`;
+}
+function migrateToDocumentSyncStates(input) {
+  const byLocal = /* @__PURE__ */ new Map();
+  const out = {};
+  for (const record of Object.values(input.pageRecords)) {
+    const locale = record.identity.locale || "en";
+    const pageKey = pageKeyFromIdentity(record.identity);
+    const siteId = record.siteId || "";
+    const state = {
+      siteId,
+      documentId: record.identity.documentId,
+      versionCode: record.identity.version,
+      locale,
+      pageKey,
+      localPath: record.localPath,
+      remotePath: record.remotePath,
+      remotePageId: record.remotePageId,
+      baseHash: record.lastSyncedRemoteHash || record.lastSyncedLocalHash || "",
+      localHash: record.lastSyncedLocalHash,
+      remoteHash: record.observedRemoteHash || record.lastSyncedRemoteHash,
+      remoteRevisionId: record.remoteRevisionId,
+      lastSyncedAt: record.lastSyncedAt,
+      lastDirection: "push",
+      conflictStatus: record.status === "conflict" ? "needs-merge" : "none",
+      lastError: record.lastError,
+      migratedFrom: "page-record"
+    };
+    const key = documentSyncKey(siteId, pageKey, locale);
+    out[key] = state;
+    byLocal.set(normalizePath(record.localPath), state);
+  }
+  for (const record of Object.values(input.pullRecords)) {
+    const siteId = record.siteId;
+    const locale = record.locale;
+    const pageKey = `pull:${record.remotePageId}`;
+    const localKey = normalizePath(record.localPath);
+    const existing = byLocal.get(localKey);
+    if (existing) {
+      existing.migratedFrom = "both";
+      if (!existing.remotePageId) existing.remotePageId = record.remotePageId;
+      if (!existing.baseHash) {
+        existing.baseHash = record.lastPulledRemoteHash || record.lastPulledLocalHash || "";
+      }
+      if (record.status === "conflict" || existing.conflictStatus === "needs-merge") {
+        existing.conflictStatus = "needs-merge";
+      }
+      if (existing.baseHash && record.lastPulledRemoteHash && existing.baseHash !== record.lastPulledRemoteHash) {
+        existing.conflictStatus = "needs-merge";
+        existing.lastError = existing.lastError || "push-pull-baseline-mismatch";
+      }
+      continue;
+    }
+    const state = {
+      siteId,
+      documentId: record.remotePageId,
+      locale,
+      pageKey,
+      localPath: record.localPath,
+      remotePath: record.remotePath,
+      remotePageId: record.remotePageId,
+      baseHash: record.lastPulledRemoteHash || "",
+      localHash: record.lastPulledLocalHash,
+      remoteHash: record.observedRemoteHash || record.lastPulledRemoteHash,
+      lastSyncedAt: record.lastPulledAt,
+      lastDirection: "pull",
+      conflictStatus: record.status === "conflict" ? "needs-merge" : "none",
+      lastError: record.lastError,
+      migratedFrom: "pull-record"
+    };
+    out[documentSyncKey(siteId, pageKey, locale)] = state;
+    byLocal.set(localKey, state);
+  }
+  return out;
+}
+function normalizePath(path) {
+  return path.replace(/\\/g, "/").normalize("NFC").toLowerCase();
+}
+
 // src/types/mapping.ts
 var DEFAULT_MAPPING_CONFIG = {
   schemaVersion: 1,
@@ -1587,7 +1671,9 @@ function migrateStoredData(raw) {
   const history = migrateHistory(raw.syncHistory);
   const identityIndex = buildIdentityIndex(records.records);
   const pullRecords = parsePullRecords(raw.pullRecords);
-  const changed = version !== SCHEMA_VERSION || records.changed || history.changed || !isRecord3(raw.identityIndex);
+  const existingUnified = isRecord3(raw.documentSyncStates) ? raw.documentSyncStates : void 0;
+  const documentSyncStates = existingUnified && Object.keys(existingUnified).length > 0 ? existingUnified : migrateToDocumentSyncStates({ pageRecords: records.records, pullRecords });
+  const changed = version !== SCHEMA_VERSION || records.changed || history.changed || !isRecord3(raw.identityIndex) || !existingUnified;
   return {
     data: {
       schemaVersion: SCHEMA_VERSION,
@@ -1596,6 +1682,7 @@ function migrateStoredData(raw) {
       assets: copyAssets(raw.assets),
       identityIndex,
       pullRecords,
+      documentSyncStates,
       ...history.entries ? { syncHistory: history.entries } : {}
     },
     changed
@@ -1606,7 +1693,9 @@ function emptyData() {
     schemaVersion: SCHEMA_VERSION,
     settings: { ...DEFAULT_SETTINGS },
     records: {},
-    assets: {}
+    assets: {},
+    pullRecords: {},
+    documentSyncStates: {}
   };
 }
 function mergeSettings(raw) {
@@ -10129,11 +10218,11 @@ function countDocumentCenterRows(rows) {
 }
 
 // src/document-center/aggregate.ts
-function normalizePath(path) {
+function normalizePath2(path) {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 function titleFromPath(localPath) {
-  const base = normalizePath(localPath).split("/").pop() ?? localPath;
+  const base = normalizePath2(localPath).split("/").pop() ?? localPath;
   return base.replace(/\.md$/i, "");
 }
 function wikiField(frontmatter, key) {
@@ -10152,12 +10241,12 @@ function wikiField(frontmatter, key) {
 }
 function mappingByPath(rows) {
   const map2 = /* @__PURE__ */ new Map();
-  for (const row of rows ?? []) map2.set(normalizePath(row.localPath), row);
+  for (const row of rows ?? []) map2.set(normalizePath2(row.localPath), row);
   return map2;
 }
 function pullByPath(records) {
   const map2 = /* @__PURE__ */ new Map();
-  for (const record of Object.values(records ?? {})) map2.set(normalizePath(record.localPath), record);
+  for (const record of Object.values(records ?? {})) map2.set(normalizePath2(record.localPath), record);
   return map2;
 }
 function manifestIndex(manifests) {
@@ -10167,7 +10256,7 @@ function manifestIndex(manifests) {
     for (const version of manifest.versions) {
       for (const page of version.pages) {
         for (const locale of Object.values(page.locales)) {
-          map2.set(normalizePath(locale.localPath), {
+          map2.set(normalizePath2(locale.localPath), {
             documentId: manifest.documentId,
             title: manifest.title,
             version: version.id,
@@ -10185,17 +10274,17 @@ function manifestIndex(manifests) {
   return map2;
 }
 function reviewForPath(localPath, batches) {
-  const path = normalizePath(localPath);
-  const matches = (batches ?? []).filter((batch2) => batch2.items.some((item2) => normalizePath(item2.localPath) === path)).sort((a, b) => (b.reviewedAt ?? b.requestedAt) - (a.reviewedAt ?? a.requestedAt));
+  const path = normalizePath2(localPath);
+  const matches = (batches ?? []).filter((batch2) => batch2.items.some((item2) => normalizePath2(item2.localPath) === path)).sort((a, b) => (b.reviewedAt ?? b.requestedAt) - (a.reviewedAt ?? a.requestedAt));
   const batch = matches[0];
   if (!batch) return "none";
-  const item = batch.items.find((entry) => normalizePath(entry.localPath) === path);
+  const item = batch.items.find((entry) => normalizePath2(entry.localPath) === path);
   if (item?.stale || batch.stale) return "stale";
   return item?.reviewStatus ?? batch.status;
 }
 function verifiedOperator(localPath, history, fallback) {
-  const path = normalizePath(localPath);
-  const entries = (history ?? []).filter((entry) => normalizePath(entry.localPath) === path && entry.operatorVerified && entry.operator?.name).sort((a, b) => b.at - a.at);
+  const path = normalizePath2(localPath);
+  const entries = (history ?? []).filter((entry) => normalizePath2(entry.localPath) === path && entry.operatorVerified && entry.operator?.name).sort((a, b) => b.at - a.at);
   return entries[0]?.operator?.name ?? fallback;
 }
 function pushStatusFor(record, mapped, mappingInvalid) {
@@ -10216,10 +10305,10 @@ function aggregateDocumentCenter(input) {
   const seen = /* @__PURE__ */ new Set();
   const rows = [];
   for (const file of input.files) {
-    const localPath = normalizePath(file.localPath);
+    const localPath = normalizePath2(file.localPath);
     seen.add(localPath);
     const mapping = mappings.get(localPath);
-    const record = input.pushRecords?.[localPath] ?? Object.values(input.pushRecords ?? {}).find((item) => normalizePath(item.localPath) === localPath);
+    const record = input.pushRecords?.[localPath] ?? Object.values(input.pushRecords ?? {}).find((item) => normalizePath2(item.localPath) === localPath);
     const pull = pulls.get(localPath);
     const manifest = manifests.get(localPath);
     const fmPath = wikiField(file.frontmatter, "path");

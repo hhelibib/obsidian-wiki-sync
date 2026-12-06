@@ -69,4 +69,6 @@ export interface StoredData {
   identityIndex?: Record<string, string>;
   /** Device-private pull baselines. Not written to shared .wiki-sync YAML. */
   pullRecords?: Record<string, PullRecord>;
+  /** Unified sync states (design 05 §3.2). Optional during migration. */
+  documentSyncStates?: Record<string, import("../sync/state").DocumentSyncState>;
 }

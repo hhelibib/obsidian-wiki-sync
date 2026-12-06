@@ -2,6 +2,7 @@ import { legacyDocumentIdentity, parseDocumentIdentity } from "../types/identity
 import { sanitizeOperator } from "../collaboration/operator";
 import { buildIdentityIndex } from "./identity-index";
 import { parsePullRecords } from "../pull/records";
+import { migrateToDocumentSyncStates } from "../sync/state";
 import {
   DEFAULT_SETTINGS,
   SCHEMA_VERSION,
@@ -44,7 +45,11 @@ export function migrateStoredData(raw: unknown): MigrationResult {
   const history = migrateHistory(raw.syncHistory);
   const identityIndex = buildIdentityIndex(records.records);
   const pullRecords = parsePullRecords(raw.pullRecords);
-  const changed = version !== SCHEMA_VERSION || records.changed || history.changed || !isRecord(raw.identityIndex);
+  const existingUnified = isRecord(raw.documentSyncStates) ? (raw.documentSyncStates as StoredData["documentSyncStates"]) : undefined;
+  const documentSyncStates = existingUnified && Object.keys(existingUnified).length > 0
+    ? existingUnified
+    : migrateToDocumentSyncStates({ pageRecords: records.records, pullRecords });
+  const changed = version !== SCHEMA_VERSION || records.changed || history.changed || !isRecord(raw.identityIndex) || !existingUnified;
 
   return {
     data: {
@@ -54,6 +59,7 @@ export function migrateStoredData(raw: unknown): MigrationResult {
       assets: copyAssets(raw.assets),
       identityIndex,
       pullRecords,
+      documentSyncStates,
       ...(history.entries ? { syncHistory: history.entries } : {}),
     },
     changed,
@@ -66,6 +72,8 @@ function emptyData(): StoredData {
     settings: { ...DEFAULT_SETTINGS },
     records: {},
     assets: {},
+    pullRecords: {},
+    documentSyncStates: {},
   };
 }
 
