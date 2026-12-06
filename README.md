@@ -204,6 +204,17 @@ rules:
 
 ## 版本与功能
 
+### 0.5.1
+
+作者：ckfine。数据安全修复版（对应 `CODE_REVIEW_0.5.0.md` 的 0.5.1 优先级）：
+
+- 执行前二次校验本地文件存在性与内容 hash；预览后本地新建或修改会阻止写入，要求重新扫描。
+- 执行前重新获取远端页面，校验 page id / path / locale / 内容 hash；远端变化同样阻止写入。
+- 规划阶段检测最终 `localPath` 冲突（含 Windows 大小写折叠），冲突项全部标记为 error，无隐式保留第一项。
+- 收紧 locale 白名单与路径边界检查，拒绝路径穿越。
+- `upsertPullRecord` 仅按站点+远端页面+locale 更新，不再按 `localPath` 清掉其他身份的基线。
+- 根目录新增 MIT `LICENSE`；`package.json` 声明 `"license": "MIT"`。
+
 ### 0.5.0
 
 作者：ckfine。在 0.4.1 的推送、映射、认领、审核和版本管理之上，本版本加入拉取、文档中心和版本变更工作流：
@@ -249,3 +260,7 @@ rules:
 - [故障排除](docs/troubleshooting.md)
 
 命令「导出脱敏诊断信息」会在库内写入 `.wiki-sync/diagnostics-export.md`。该文件只含版本、开关和计数，不含令牌、站点 URL、邮箱或 JWT。不要把 `data.json` 或备份发给他人。
+
+## 许可证
+
+本项目以 [MIT License](LICENSE) 发布。详见仓库根目录的 `LICENSE` 文件。

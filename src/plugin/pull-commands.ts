@@ -76,12 +76,15 @@ async function executeChosen(
       ...plan,
       items: plan.items.map((item) => ({ ...item, selected: selected.has(itemKey(item)) || Boolean(choice.resolutions[itemKey(item)]) })),
     };
+    // Rebuild client so execute can re-fetch remote pages and verify preview freshness.
+    const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
     const report = await executePullPlan({
       plan: scoped,
       contents: plugin.lastPullContents ?? new Map(),
       vault: obsPullVault(plugin.app),
       pullRecords: plugin.pullRecords,
       resolutions: choice.resolutions,
+      client,
     });
     plugin.lastPullReport = report;
     await plugin.persist();

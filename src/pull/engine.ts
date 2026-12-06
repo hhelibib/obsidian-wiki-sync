@@ -6,9 +6,9 @@ import type { PullPlan, PullPlanItem, PullRecord, PullReport, PullRequest, PullR
 import { hashPullLocal, hashPullRemote } from "./hash";
 import { decidePull, isSafeDefaultSelection, remoteMissingItem } from "./planner";
 import { executePullItem } from "./executor";
-import { findPullRecord } from "./records";
+import { findPullRecord, pendingPullRecord, upsertPullRecord } from "./records";
 import { buildPullReport } from "./report";
-import { resolvePullPath, UnsafePullPathError } from "./resolver";
+import { normalizeLocalPathKey, resolvePullPath, UnsafePullPathError } from "./resolver";
 import { beginPullRange, pullRangeKey, TaskController, type PullProgressHandler } from "./task";
 import type { PullVault } from "./vault";
 
@@ -109,6 +109,8 @@ export async function buildPullPlan(ctx: BuildPullPlanContext): Promise<BuiltPul
           pushRecord: pushRecordFor(ctx.pushRecords, resolved.localPath),
           assetLinkCount: 0,
         });
+        item.plannedLocalExists = localExists;
+        item.plannedLocalHash = localHash;
         item.selected = isSafeDefaultSelection(item.action);
         items.push(item);
         seen.add(`${entry.locale}::${entry.pageId}`);
@@ -125,6 +127,7 @@ export async function buildPullPlan(ctx: BuildPullPlanContext): Promise<BuiltPul
           strategy: "needs-review",
           reason: error instanceof Error ? error.message : String(error),
           selected: false,
+          plannedLocalExists: false,
         });
       }
     }
@@ -138,6 +141,8 @@ export async function buildPullPlan(ctx: BuildPullPlanContext): Promise<BuiltPul
     const inScope = isUnderRoot(request.remoteRoot, record.remotePath);
     items.push(remoteMissingItem({ record, inScope, scanComplete: inferDeletion && canInferFromIssues(complete, issues) }));
   }
+
+  markLocalPathCollisions(items);
 
   const plan: PullPlan = {
     builtAt: Date.now(),
@@ -154,6 +159,33 @@ export async function buildPullPlan(ctx: BuildPullPlanContext): Promise<BuiltPul
   return { plan, contents, scanComplete: complete };
 }
 
+/**
+ * After the full plan is built, any final localPath shared by more than one
+ * remote page is blocked for every colliding entry. No implicit first-wins.
+ */
+export function markLocalPathCollisions(items: PullPlanItem[]): void {
+  const groups = new Map<string, PullPlanItem[]>();
+  for (const item of items) {
+    if (!item.localPath) continue;
+    if (item.action === "remote-missing" || item.action === "unknown") continue;
+    const key = normalizeLocalPathKey(item.localPath);
+    const list = groups.get(key) ?? [];
+    list.push(item);
+    groups.set(key, list);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const paths = [...new Set(group.map((item) => `${item.locale}:${item.remotePath}`))].join(", ");
+    for (const item of group) {
+      item.action = "error";
+      item.strategy = "needs-review";
+      item.reason = "local-path-collision";
+      item.selected = false;
+      item.message = `冲突路径来自：${paths}`;
+    }
+  }
+}
+
 export interface ExecutePullPlanInput {
   plan: PullPlan;
   contents: Map<string, string>;
@@ -163,6 +195,13 @@ export interface ExecutePullPlanInput {
   signal?: AbortSignal;
   onProgress?: PullProgressHandler;
   at?: Date;
+  /**
+   * When provided, each selected write re-fetches the remote page and compares
+   * identity + content hash to the preview snapshot before writing.
+   */
+  client?: {
+    getPage(siteId: string, pageId: string, options?: { locale?: string; path?: string }): Promise<WikiPage>;
+  };
 }
 
 export async function executePullPlan(input: ExecutePullPlanInput): Promise<PullReport> {
@@ -173,7 +212,46 @@ export async function executePullPlan(input: ExecutePullPlanInput): Promise<Pull
   for (const item of selected) {
     if (input.signal?.aborted) break;
     input.onProgress?.({ phase: "write", total: selected.length, completed: index, message: item.localPath || item.remotePath });
-    const source = input.contents.get(contentKey(item.locale, item.remotePageId)) ?? "";
+
+    if (item.action === "error" && item.reason === "local-path-collision") {
+      results.push({
+        localPath: item.localPath,
+        remotePath: item.remotePath,
+        action: "error" as const,
+        message: "多个远端页面映射到同一本地路径，已阻止写入。请调整映射后重新扫描。",
+      });
+      index += 1;
+      continue;
+    }
+
+    const needsContent =
+      item.action === "create-local" ||
+      item.action === "update-local" ||
+      ((item.action === "conflict" || item.action === "adopt-conflict") &&
+        (input.resolutions?.[itemKey(item)]?.resolution === "overwrite-local" ||
+          input.resolutions?.[itemKey(item)]?.resolution === "save-remote-copy"));
+
+    let source = input.contents.get(contentKey(item.locale, item.remotePageId)) ?? "";
+    if (needsContent && input.client) {
+      const remoteCheck = await revalidateRemoteContent(input, item);
+      if (remoteCheck.error) {
+        results.push(remoteCheck.error);
+        index += 1;
+        continue;
+      }
+      source = remoteCheck.content!;
+      input.contents.set(contentKey(item.locale, item.remotePageId), source);
+    } else if (needsContent && !source && item.action !== "error") {
+      results.push({
+        localPath: item.localPath,
+        remotePath: item.remotePath,
+        action: "error" as const,
+        message: "找不到预览时缓存的远端正文，请重新扫描并预览。",
+      });
+      index += 1;
+      continue;
+    }
+
     const resolution = input.resolutions?.[itemKey(item)];
     results.push(await executePullItem({
       item,
@@ -190,6 +268,77 @@ export async function executePullPlan(input: ExecutePullPlanInput): Promise<Pull
   return buildPullReport(startedAt, !input.plan.complete || Boolean(input.signal?.aborted), results);
 }
 
+async function revalidateRemoteContent(
+  input: ExecutePullPlanInput,
+  item: PullPlanItem,
+): Promise<{ content?: string; error?: { localPath: string; remotePath?: string; action: "error"; message: string } }> {
+  const client = input.client!;
+  const previous = findPullRecord(input.pullRecords, {
+    siteId: item.siteId,
+    remotePageId: item.remotePageId,
+    locale: item.locale,
+    localPath: item.localPath,
+  });
+  try {
+    const page = await client.getPage(item.siteId, item.remotePageId, { locale: item.locale, path: item.remotePath });
+    const pageId = String(page.id ?? "");
+    const pagePath = String(page.path ?? "").replace(/^\/+/, "");
+    const pageLocale = String(page.locale ?? item.locale);
+    if (pageId && pageId !== item.remotePageId) {
+      return staleRemote(input, item, previous, "预览后远端页面 ID 已变化，已阻止写入。请重新扫描并预览。");
+    }
+    if (pagePath && pagePath !== item.remotePath.replace(/^\/+/, "")) {
+      return staleRemote(input, item, previous, "预览后远端页面路径已变化，已阻止写入。请重新扫描并预览。");
+    }
+    if (page.locale && pageLocale !== item.locale) {
+      return staleRemote(input, item, previous, "预览后远端页面语言已变化，已阻止写入。请重新扫描并预览。");
+    }
+    if (typeof page.content !== "string") {
+      return staleRemote(input, item, previous, "重新获取远端页面时没有 content，已阻止写入。请重新扫描并预览。");
+    }
+    const remoteHash = await hashPullRemote({
+      path: item.remotePath,
+      locale: item.locale,
+      title: item.remoteTitle ?? page.title,
+      content: page.content,
+    });
+    if (item.remoteHash && remoteHash !== item.remoteHash) {
+      return staleRemote(input, item, previous, "预览后远端页面内容已变化，已阻止写入。请重新扫描并预览。");
+    }
+    return { content: page.content };
+  } catch (error) {
+    const message = `重新校验远端页面失败：${error instanceof Error ? error.message : String(error)}`;
+    return staleRemote(input, item, previous, message);
+  }
+}
+
+function staleRemote(
+  input: ExecutePullPlanInput,
+  item: PullPlanItem,
+  previous: PullRecord | undefined,
+  message: string,
+) {
+  upsertPullRecord(input.pullRecords, pendingPullRecord({
+    previous,
+    siteId: item.siteId,
+    remotePageId: item.remotePageId,
+    remotePath: item.remotePath,
+    locale: item.locale,
+    localPath: item.localPath,
+    status: "error",
+    observedRemoteHash: item.remoteHash,
+    message,
+  }));
+  return {
+    error: {
+      localPath: item.localPath,
+      remotePath: item.remotePath,
+      action: "error" as const,
+      message,
+    },
+  };
+}
+
 export async function runPull(ctx: BuildPullPlanContext & { resolutions?: ExecutePullPlanInput["resolutions"] }): Promise<{ plan: PullPlan; report: PullReport }> {
   const key = pullRangeKey(ctx.request.siteId, ctx.request.remoteRoot, ctx.request.locales);
   const stop = beginPullRange(key);
@@ -203,6 +352,7 @@ export async function runPull(ctx: BuildPullPlanContext & { resolutions?: Execut
       resolutions: ctx.resolutions,
       signal: ctx.signal,
       onProgress: ctx.onProgress,
+      client: ctx.client,
     });
     return { plan: built.plan, report };
   } finally {
@@ -252,7 +402,9 @@ async function fetchContents(
 }
 
 function pushRecordFor(records: Record<string, PageRecord> | undefined, localPath: string): PageRecord | undefined {
-  return records?.[localPath];
+  if (!records) return undefined;
+  const key = normalizeLocalPathKey(localPath);
+  return records[localPath] ?? Object.values(records).find((record) => normalizeLocalPathKey(record.localPath) === key);
 }
 
 function isUnderRoot(root: string, path: string): boolean {

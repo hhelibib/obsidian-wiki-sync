@@ -1,4 +1,5 @@
 import type { PullRecord, PullRecordStatus } from "../types/pull";
+import { normalizeLocalPathKey } from "./resolver";
 
 export function pullRecordKey(siteId: string, remotePageId: string, locale: string): string {
   return `${siteId}::${remotePageId}::${locale}`;
@@ -17,21 +18,26 @@ export function findPullRecord(
     if (input.remotePageId && record.remotePageId === input.remotePageId && (!input.locale || record.locale === input.locale)) {
       return true;
     }
-    return Boolean(input.localPath && record.localPath === input.localPath);
+    return Boolean(input.localPath && normalizeLocalPathKey(record.localPath) === normalizeLocalPathKey(input.localPath));
   });
 }
 
+/**
+ * Upsert by page identity only (site + remotePageId + locale).
+ * Does not delete other identities that happen to share a localPath — that
+ * collision must be blocked at plan time instead of silently wiping baselines.
+ */
 export function upsertPullRecord(records: Record<string, PullRecord>, record: PullRecord): void {
-  // Drop any previous entry for this local path or page identity.
-  for (const [key, existing] of Object.entries(records)) {
-    if (
-      existing.localPath === record.localPath ||
-      (existing.siteId === record.siteId && existing.remotePageId === record.remotePageId && existing.locale === record.locale)
-    ) {
-      delete records[key];
-    }
-  }
-  records[pullRecordKey(record.siteId, record.remotePageId, record.locale)] = record;
+  const key = pullRecordKey(record.siteId, record.remotePageId, record.locale);
+  records[key] = record;
+}
+
+export function findPullRecordsByLocalPath(
+  records: Record<string, PullRecord>,
+  localPath: string,
+): PullRecord[] {
+  const key = normalizeLocalPathKey(localPath);
+  return Object.values(records).filter((record) => normalizeLocalPathKey(record.localPath) === key);
 }
 
 export function pulledRecord(input: {

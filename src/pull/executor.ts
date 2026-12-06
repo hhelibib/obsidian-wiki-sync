@@ -80,16 +80,112 @@ export async function executePullItem(input: ExecutePullItemInput): Promise<Pull
       if (!input.confirmOverwriteLocal) {
         return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: "用远端覆盖本地需要二次确认" };
       }
+      const stale = await assertLocalStillMatchesPlan(input);
+      if (stale) return stale;
       return writeLocal(input, previous, "updated");
     }
   }
 
   if (item.action === "create-local" || item.action === "update-local") {
+    const stale = await assertLocalStillMatchesPlan(input);
+    if (stale) return stale;
     const existed = await vault.exists(item.localPath);
     return writeLocal(input, previous, existed ? "updated" : "created");
   }
 
   return { localPath: item.localPath, remotePath: item.remotePath, action: "skipped", message: item.reason };
+}
+
+/**
+ * Re-check local existence/hash against the plan snapshot. Never silent-overwrite
+ * changes made after preview; require a fresh scan instead.
+ */
+export async function assertLocalStillMatchesPlan(input: ExecutePullItemInput): Promise<PullItemResult | null> {
+  const { item, vault, records } = input;
+  const previous = findPullRecord(records, {
+    siteId: item.siteId,
+    remotePageId: item.remotePageId,
+    locale: item.locale,
+    localPath: item.localPath,
+  });
+  const plannedExists = item.plannedLocalExists ?? item.localStatus !== "missing";
+  const exists = await vault.exists(item.localPath);
+
+  if (item.action === "create-local") {
+    if (exists) {
+      const message = "预览后本地已出现目标文件，已阻止写入。请重新扫描并预览。";
+      upsertPullRecord(records, pendingPullRecord({
+        previous,
+        siteId: item.siteId,
+        remotePageId: item.remotePageId,
+        remotePath: item.remotePath,
+        locale: item.locale,
+        localPath: item.localPath,
+        status: "error",
+        observedRemoteHash: item.remoteHash,
+        message,
+      }));
+      return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message };
+    }
+    return null;
+  }
+
+  // update-local and overwrite-local expect the planned file state to be unchanged.
+  if (!plannedExists && exists) {
+    const message = "预览后本地文件状态已变化（计划中不存在），已阻止写入。请重新扫描并预览。";
+    upsertPullRecord(records, pendingPullRecord({
+      previous,
+      siteId: item.siteId,
+      remotePageId: item.remotePageId,
+      remotePath: item.remotePath,
+      locale: item.locale,
+      localPath: item.localPath,
+      status: "conflict",
+      observedRemoteHash: item.remoteHash,
+      message,
+    }));
+    return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message };
+  }
+  if (plannedExists && !exists) {
+    const message = "预览后本地目标文件已消失，已阻止写入。请重新扫描并预览。";
+    upsertPullRecord(records, pendingPullRecord({
+      previous,
+      siteId: item.siteId,
+      remotePageId: item.remotePageId,
+      remotePath: item.remotePath,
+      locale: item.locale,
+      localPath: item.localPath,
+      status: "error",
+      observedRemoteHash: item.remoteHash,
+      message,
+    }));
+    return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message };
+  }
+  if (plannedExists && exists) {
+    let currentHash: string;
+    try {
+      currentHash = await hashPullLocal(await vault.read(item.localPath));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: `本地文件无法读取：${message}` };
+    }
+    if (item.plannedLocalHash && currentHash !== item.plannedLocalHash) {
+      const message = "预览后本地文件内容已变化，已阻止覆盖。请重新扫描并预览。";
+      upsertPullRecord(records, pendingPullRecord({
+        previous,
+        siteId: item.siteId,
+        remotePageId: item.remotePageId,
+        remotePath: item.remotePath,
+        locale: item.locale,
+        localPath: item.localPath,
+        status: "conflict",
+        observedRemoteHash: item.remoteHash,
+        message,
+      }));
+      return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message };
+    }
+  }
+  return null;
 }
 
 async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | undefined, action: "created" | "updated"): Promise<PullItemResult> {
@@ -181,6 +277,12 @@ function reasonMessage(reason?: string): string {
       return "无法读取远端正文源码，未写入本地";
     case "local-unreadable":
       return "本地文件无法读取，未覆盖";
+    case "local-path-collision":
+      return "多个远端页面映射到同一本地路径，已阻止写入。请调整映射后重新扫描。";
+    case "preview-stale-local":
+      return "预览后本地文件状态已变化，已阻止写入。请重新扫描并预览。";
+    case "preview-stale-remote":
+      return "预览后远端页面内容或身份已变化，已阻止写入。请重新扫描并预览。";
     default:
       return reason ?? "拉取失败";
   }

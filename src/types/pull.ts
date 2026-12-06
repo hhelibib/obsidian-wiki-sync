@@ -42,8 +42,17 @@ export interface PullPlanItem {
   remoteStatus: "new" | "changed" | "unchanged" | "unreadable" | "missing";
   strategy: "create-file" | "update-file" | "keep-local" | "needs-review" | "skip" | "mark-missing" | "unknown";
   reason?: string;
+  /** Human-readable detail for UI (e.g. colliding remote paths). */
+  message?: string;
   selected?: boolean;
   assetLinkCount?: number;
+  /**
+   * Snapshot of local existence at plan/preview time.
+   * Executor re-checks before write; mismatch blocks the item.
+   */
+  plannedLocalExists?: boolean;
+  /** Snapshot of local content hash at plan/preview time (when the file existed). */
+  plannedLocalHash?: string;
 }
 
 export interface PullPlan {
