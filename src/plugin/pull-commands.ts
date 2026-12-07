@@ -1,8 +1,7 @@
 import { Notice, TFile, TFolder, type App } from "obsidian";
 import { WikiJsClient } from "../api/wiki-client";
 import { buildPullPlan, executePullPlan, itemKey } from "../pull/engine";
-import { upsertUnifiedAfterPull, findLocalPathCollisions } from "../sync/unified-bridge";
-import { hashPullLocal } from "../pull/hash";
+import { findLocalPathCollisions } from "../sync/unified-bridge";
 import type { PullVault } from "../pull/vault";
 import type { PullPlan, PullRequest } from "../types/pull";
 import { PullPreviewModal } from "../ui/pull-preview-modal";
@@ -80,6 +79,8 @@ async function executeChosen(
     };
     // Rebuild client so execute can re-fetch remote pages and verify preview freshness.
     const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
+    const states = (plugin as any).documentSyncStates as Record<string, import("../sync/state").DocumentSyncState> | undefined;
+    const baselines = (plugin as any).baselineStore;
     const report = await executePullPlan({
       plan: scoped,
       contents: plugin.lastPullContents ?? new Map(),
@@ -87,35 +88,17 @@ async function executeChosen(
       pullRecords: plugin.pullRecords,
       resolutions: choice.resolutions,
       client,
+      documentSyncStates: states,
+      baselineStore: baselines,
     });
     plugin.lastPullReport = report;
-    const states = (plugin as any).documentSyncStates as Record<string, import("../sync/state").DocumentSyncState> | undefined;
-    const baselines = (plugin as any).baselineStore;
     if (states) {
       const collisions = findLocalPathCollisions(states);
       if (collisions.length) {
         new Notice(`统一同步状态检测到重复本地映射：${collisions.slice(0, 3).join(", ")}${collisions.length > 3 ? "…" : ""}`);
       }
-      for (const item of report.items) {
-        if (item.action !== "created" && item.action !== "updated") continue;
-        const planItem = scoped.items.find((row) => row.localPath === item.localPath);
-        if (!planItem) continue;
-        const content = (plugin.lastPullContents ?? new Map()).get(`${planItem.locale}::${planItem.remotePageId}`) ?? "";
-        const localHash = content ? await hashPullLocal(await obsPullVault(plugin.app).read(item.localPath)) : "";
-        upsertUnifiedAfterPull({
-          states,
-          baselines,
-          siteId: planItem.siteId,
-          remotePageId: planItem.remotePageId,
-          remotePath: planItem.remotePath,
-          locale: planItem.locale,
-          localPath: item.localPath,
-          localHash: localHash || (planItem.plannedLocalHash ?? ""),
-          remoteHash: planItem.remoteHash ?? "",
-          baseContent: content || undefined,
-        });
-      }
     }
+    // P1-02: Base + unified state are updated inside executePullItem on successful writes.
     await plugin.persist();
     plugin.refreshView();
     notice.hide();

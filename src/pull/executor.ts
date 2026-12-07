@@ -5,7 +5,10 @@ import { findPullRecord, pendingPullRecord, pulledRecord, upsertPullRecord } fro
 import { remoteCopyPath, uniquePath, type PullVault } from "./vault";
 import { parse as parseYaml } from "yaml";
 import { evaluatePullVersionGate, normalizeVersionCode } from "../documents/version-code";
-import { extractRemoteVersionCode } from "../deletion";
+import { extractRemoteVersionCode, extractRemoteIdentityMeta } from "../deletion";
+import { upsertUnifiedAfterPull } from "../sync/unified-bridge";
+import type { DocumentSyncState } from "../sync/state";
+import type { MemoryBaselineStore } from "../sync/baseline";
 import { migrateLegacyFrontmatter } from "../types/identity";
 
 export interface ExecutePullItemInput {
@@ -16,6 +19,10 @@ export interface ExecutePullItemInput {
   resolution?: PullResolution;
   confirmOverwriteLocal?: boolean;
   at?: Date;
+  /** P1-02: unified sync state map shared with push. */
+  documentSyncStates?: Record<string, DocumentSyncState>;
+  /** P1-02: Base snapshot store. */
+  baselineStore?: MemoryBaselineStore;
 }
 
 export async function executePullItem(input: ExecutePullItemInput): Promise<PullItemResult> {
@@ -212,9 +219,19 @@ async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | un
       const documentId = meta.documentId || (`path:` + item.remotePath);
       const pageKey = meta.pageKey || (documentId + "/" + (localVersion || "1.0.0") + "/" + item.locale);
       // P1-03: always evaluate the gate for existing local files (including missing versions).
+      const remoteIdentity = extractRemoteIdentityMeta(input.remoteContent);
+      const remoteScope =
+        remoteIdentity.documentId || remoteIdentity.pageKey || remoteIdentity.locale
+          ? {
+              siteId: item.siteId,
+              documentId: remoteIdentity.documentId || documentId,
+              pageKey: remoteIdentity.pageKey || pageKey,
+              locale: remoteIdentity.locale || item.locale,
+            }
+          : undefined;
       const gate = evaluatePullVersionGate({
         localVersion,
-        remoteVersion,
+        remoteVersion: remoteIdentity.versionCode ?? remoteVersion,
         localFileExists: true,
         scope: {
           siteId: item.siteId,
@@ -222,6 +239,7 @@ async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | un
           pageKey,
           locale: item.locale,
         },
+        remoteScope,
       });
       if (!gate.ok) {
         upsertPullRecord(records, pendingPullRecord({
@@ -249,6 +267,25 @@ async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | un
     });
     await vault.write(item.localPath, merged.markdown);
     const localHash = await hashPullLocal(merged.markdown);
+    // P1-02: persist unified state + Base from the content actually written locally.
+    if (input.documentSyncStates) {
+      const remoteIdentity = extractRemoteIdentityMeta(input.remoteContent);
+      upsertUnifiedAfterPull({
+        states: input.documentSyncStates,
+        baselines: input.baselineStore,
+        siteId: item.siteId,
+        remotePageId: item.remotePageId,
+        remotePath: item.remotePath,
+        locale: item.locale,
+        localPath: item.localPath,
+        localHash,
+        remoteHash: item.remoteHash ?? "",
+        baseContent: merged.markdown,
+        documentId: remoteIdentity.documentId,
+        versionCode: remoteIdentity.versionCode ?? undefined,
+        pageKey: remoteIdentity.pageKey,
+      });
+    }
     upsertPullRecord(records, pulledRecord({
       previous,
       siteId: item.siteId,

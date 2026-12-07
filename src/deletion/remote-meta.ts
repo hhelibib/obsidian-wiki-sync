@@ -61,6 +61,49 @@ export function embedVersionMetadata(
   return `---\n${fm}\n---\n${body.replace(/^\r?\n/, "")}`;
 }
 
+
+
+export interface RemoteIdentityMeta {
+  documentId?: string;
+  pageKey?: string;
+  locale?: string;
+  versionCode: string | null;
+}
+
+/**
+ * Parse machine identity fields embedded in remote markdown (wiki.* frontmatter or legacy markers).
+ * Used so version gates compare within the same documentId/pageKey/locale, not version strings alone.
+ */
+export function extractRemoteIdentityMeta(content: string | null | undefined): RemoteIdentityMeta {
+  const versionCode = extractRemoteVersionCode(content);
+  if (!content) return { versionCode };
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+  if (!match) return { versionCode };
+  try {
+    const data = parseYaml(match[1]);
+    if (!data || typeof data !== "object") return { versionCode };
+    const root = data as Record<string, unknown>;
+    const wiki = isRecord(root.wiki) ? root.wiki : {};
+    const documentId = asString(wiki.documentId) ?? asString(root.documentId);
+    const pageKey = asString(wiki.pageKey) ?? asString(root.pageKey);
+    const locale = asString(wiki.locale) ?? asString(root.locale);
+    return {
+      documentId: documentId || undefined,
+      pageKey: pageKey || undefined,
+      locale: locale || undefined,
+      versionCode,
+    };
+  } catch {
+    return { versionCode };
+  }
+}
+
+function asString(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

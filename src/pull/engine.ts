@@ -6,6 +6,8 @@ import type { PullPlan, PullPlanItem, PullRecord, PullReport, PullRequest, PullR
 import { hashPullLocal, hashPullRemote } from "./hash";
 import { decidePull, isSafeDefaultSelection, remoteMissingItem } from "./planner";
 import { executePullItem } from "./executor";
+import type { DocumentSyncState } from "../sync/state";
+import type { MemoryBaselineStore } from "../sync/baseline";
 import { findPullRecord, pendingPullRecord, upsertPullRecord } from "./records";
 import { buildPullReport } from "./report";
 import { normalizeLocalPathKey, resolvePullPath, UnsafePullPathError } from "./resolver";
@@ -202,6 +204,10 @@ export interface ExecutePullPlanInput {
   client?: {
     getPage(siteId: string, pageId: string, options?: { locale?: string; path?: string }): Promise<WikiPage>;
   };
+  /** P1-02: shared unified sync states updated on successful local writes. */
+  documentSyncStates?: Record<string, DocumentSyncState>;
+  /** P1-02: Base snapshot store updated on successful local writes. */
+  baselineStore?: MemoryBaselineStore;
 }
 
 export async function executePullPlan(input: ExecutePullPlanInput): Promise<PullReport> {
@@ -261,6 +267,8 @@ export async function executePullPlan(input: ExecutePullPlanInput): Promise<Pull
       resolution: resolution?.resolution,
       confirmOverwriteLocal: resolution?.confirmOverwriteLocal,
       at: input.at,
+      documentSyncStates: input.documentSyncStates,
+      baselineStore: input.baselineStore,
     }));
     index += 1;
   }

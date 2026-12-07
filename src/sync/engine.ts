@@ -4,7 +4,7 @@ import { WikiHttpError, WikiJsClient, type PageWrite, type WikiPage, type WikiSi
 import { publicPagePath, resolveWikiLocale } from "../content/locale";
 import { evaluatePushVersionGate, normalizeVersionCode } from "../documents/version-code";
 import { isDropRequested, readPluginPublishState } from "../documents/publish-state";
-import { extractRemoteVersionCode, embedVersionMetadata } from "../deletion";
+import { extractRemoteVersionCode, extractRemoteIdentityMeta, embedVersionMetadata } from "../deletion";
 import { publishBlockedReason, transformMarkdown } from "../content/markdown";
 import {
   MAX_WIKI_PATH_LENGTH,
@@ -385,8 +385,18 @@ async function syncOne(
       normalizeVersionCode(meta.versionCode) ||
       normalizeVersionCode(meta.version) ||
       normalizeVersionCode(identity.version);
-    const remoteVersionCode = extractRemoteVersionCode(remote?.content);
+    const remoteIdentity = extractRemoteIdentityMeta(remote?.content);
+    const remoteVersionCode = remoteIdentity.versionCode;
     if (remote) {
+      const remoteScope =
+        remoteIdentity.documentId || remoteIdentity.pageKey || remoteIdentity.locale
+          ? {
+              siteId,
+              documentId: remoteIdentity.documentId || identity.documentId,
+              pageKey: remoteIdentity.pageKey || identity.pageKey,
+              locale: remoteIdentity.locale || locale,
+            }
+          : undefined;
       const gate = evaluatePushVersionGate({
         localVersion: localVersionCode,
         remoteVersion: remoteVersionCode,
@@ -397,6 +407,7 @@ async function syncOne(
           pageKey: identity.pageKey,
           locale,
         },
+        remoteScope,
       });
       if (!gate.ok) {
         store.records[file.path] = pendingPageRecord({
@@ -520,7 +531,7 @@ async function syncOne(
       remoteHash: writtenHash,
       syncedAt: Date.now(),
     });
-    await store.persist();
+    // P1-01: establish Base from the exact markdown that was written, then persist unified state.
     if (store.documentSyncStates) {
       upsertUnifiedAfterPush({
         states: store.documentSyncStates,
@@ -532,8 +543,10 @@ async function syncOne(
         remotePageId: saved.page.id,
         localHash: contentHash,
         remoteHash: writtenHash,
+        baseContent: contentWithMeta,
       });
     }
+    await store.persist();
 
     return {
       localPath: file.path,

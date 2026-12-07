@@ -9747,8 +9747,154 @@ ${fm}
 ---
 ${body.replace(/^\r?\n/, "")}`;
 }
+function extractRemoteIdentityMeta(content) {
+  const versionCode = extractRemoteVersionCode(content);
+  if (!content) return { versionCode };
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+  if (!match) return { versionCode };
+  try {
+    const data = parse(match[1]);
+    if (!data || typeof data !== "object") return { versionCode };
+    const root = data;
+    const wiki = isRecord6(root.wiki) ? root.wiki : {};
+    const documentId = asString2(wiki.documentId) ?? asString2(root.documentId);
+    const pageKey = asString2(wiki.pageKey) ?? asString2(root.pageKey);
+    const locale = asString2(wiki.locale) ?? asString2(root.locale);
+    return {
+      documentId: documentId || void 0,
+      pageKey: pageKey || void 0,
+      locale: locale || void 0,
+      versionCode
+    };
+  } catch {
+    return { versionCode };
+  }
+}
+function asString2(value) {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return void 0;
+}
 function isRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/sync/unified-bridge.ts
+function findLocalPathCollisions(states) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const state of Object.values(states)) {
+    const key = state.localPath.replace(/\\/g, "/").normalize("NFC").toLowerCase();
+    const list2 = groups.get(key) ?? [];
+    list2.push(state);
+    groups.set(key, list2);
+  }
+  const collisions = [];
+  for (const [pathKey, list2] of groups) {
+    if (list2.length < 2) continue;
+    const pageKeys = [...new Set(list2.map((item) => item.pageKey))];
+    if (pageKeys.length > 1) collisions.push(list2[0]?.localPath || pathKey);
+  }
+  return collisions;
+}
+function upsertUnifiedAfterPush(input) {
+  const locale = input.identity.locale || "en";
+  const pageKey = pageKeyFromIdentity(input.identity);
+  const key = documentSyncKey(input.siteId, pageKey, locale, input.identity.documentId, input.identity.version);
+  const previous = input.states[key];
+  let baseSnapshotId = previous?.baseSnapshotId;
+  if (input.baselines && input.baseContent != null) {
+    const snap = input.baselines.putSuccess({
+      siteId: input.siteId,
+      documentId: input.identity.documentId,
+      pageKey,
+      locale,
+      versionCode: input.identity.version,
+      contentHash: input.remoteHash || input.localHash,
+      content: input.baseContent,
+      at: input.at
+    });
+    baseSnapshotId = snap.id;
+  }
+  const state = {
+    siteId: input.siteId,
+    documentId: input.identity.documentId,
+    versionCode: input.identity.version,
+    locale,
+    pageKey,
+    localPath: input.localPath,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId,
+    baseHash: input.remoteHash || input.localHash,
+    localHash: input.localHash,
+    remoteHash: input.remoteHash,
+    baseSnapshotId,
+    lastSyncedAt: input.at ?? Date.now(),
+    lastDirection: "push",
+    conflictStatus: "none",
+    migratedFrom: previous?.migratedFrom
+  };
+  input.states[key] = state;
+  return state;
+}
+function upsertUnifiedAfterPull(input) {
+  const pageKey = input.pageKey || `pull:${input.remotePageId}`;
+  const documentId = input.documentId || input.remotePageId;
+  const key = documentSyncKey(input.siteId, pageKey, input.locale, documentId, input.versionCode);
+  const previous = input.states[key];
+  const existingByPath = Object.values(input.states).find(
+    (item) => item.localPath.replace(/\\/g, "/").toLowerCase() === input.localPath.replace(/\\/g, "/").toLowerCase() && item.siteId === input.siteId
+  );
+  const useKey = existingByPath ? documentSyncKey(existingByPath.siteId, existingByPath.pageKey, existingByPath.locale, existingByPath.documentId, existingByPath.versionCode) : key;
+  const base = existingByPath || previous;
+  let baseSnapshotId = base?.baseSnapshotId;
+  if (input.baselines && input.baseContent != null) {
+    const snap = input.baselines.putSuccess({
+      siteId: input.siteId,
+      documentId: base?.documentId || documentId,
+      pageKey: base?.pageKey || pageKey,
+      locale: input.locale,
+      versionCode: base?.versionCode || input.versionCode,
+      contentHash: input.remoteHash || input.localHash,
+      content: input.baseContent,
+      at: input.at
+    });
+    baseSnapshotId = snap.id;
+  }
+  const state = {
+    siteId: input.siteId,
+    documentId: base?.documentId || documentId,
+    versionCode: base?.versionCode || input.versionCode,
+    locale: input.locale,
+    pageKey: base?.pageKey || pageKey,
+    localPath: input.localPath,
+    remotePath: input.remotePath,
+    remotePageId: input.remotePageId,
+    baseHash: input.remoteHash || input.localHash,
+    localHash: input.localHash,
+    remoteHash: input.remoteHash,
+    baseSnapshotId,
+    lastSyncedAt: input.at ?? Date.now(),
+    lastDirection: "pull",
+    conflictStatus: "none",
+    migratedFrom: base?.migratedFrom === "page-record" || base?.migratedFrom === "both" ? "both" : base?.migratedFrom || "pull-record"
+  };
+  input.states[useKey] = state;
+  if (useKey !== key && input.states[key] && useKey !== key) {
+    if (input.states[key]?.migratedFrom === "pull-record") delete input.states[key];
+  }
+  return state;
+}
+function markUnifiedConflict(states, localPath, message) {
+  const needle = localPath.replace(/\\/g, "/").toLowerCase();
+  for (const state of Object.values(states)) {
+    if (state.localPath.replace(/\\/g, "/").toLowerCase() !== needle) continue;
+    state.conflictStatus = "needs-merge";
+    if (message) state.lastError = message;
+  }
+}
+function findUnifiedByLocalPath(states, localPath) {
+  const needle = localPath.replace(/\\/g, "/").toLowerCase();
+  return Object.values(states).find((item) => item.localPath.replace(/\\/g, "/").toLowerCase() === needle);
 }
 
 // src/pull/executor.ts
@@ -9932,16 +10078,24 @@ async function writeLocal(input, previous, action) {
       const remoteVersion = extractRemoteVersionCode(input.remoteContent);
       const documentId = meta.documentId || `path:` + item.remotePath;
       const pageKey = meta.pageKey || documentId + "/" + (localVersion || "1.0.0") + "/" + item.locale;
+      const remoteIdentity = extractRemoteIdentityMeta(input.remoteContent);
+      const remoteScope = remoteIdentity.documentId || remoteIdentity.pageKey || remoteIdentity.locale ? {
+        siteId: item.siteId,
+        documentId: remoteIdentity.documentId || documentId,
+        pageKey: remoteIdentity.pageKey || pageKey,
+        locale: remoteIdentity.locale || item.locale
+      } : void 0;
       const gate = evaluatePullVersionGate({
         localVersion,
-        remoteVersion,
+        remoteVersion: remoteIdentity.versionCode ?? remoteVersion,
         localFileExists: true,
         scope: {
           siteId: item.siteId,
           documentId,
           pageKey,
           locale: item.locale
-        }
+        },
+        remoteScope
       });
       if (!gate.ok) {
         upsertPullRecord(records, pendingPullRecord({
@@ -9969,6 +10123,24 @@ async function writeLocal(input, previous, action) {
     });
     await vault.write(item.localPath, merged.markdown);
     const localHash = await hashPullLocal(merged.markdown);
+    if (input.documentSyncStates) {
+      const remoteIdentity = extractRemoteIdentityMeta(input.remoteContent);
+      upsertUnifiedAfterPull({
+        states: input.documentSyncStates,
+        baselines: input.baselineStore,
+        siteId: item.siteId,
+        remotePageId: item.remotePageId,
+        remotePath: item.remotePath,
+        locale: item.locale,
+        localPath: item.localPath,
+        localHash,
+        remoteHash: item.remoteHash ?? "",
+        baseContent: merged.markdown,
+        documentId: remoteIdentity.documentId,
+        versionCode: remoteIdentity.versionCode ?? void 0,
+        pageKey: remoteIdentity.pageKey
+      });
+    }
     upsertPullRecord(records, pulledRecord({
       previous,
       siteId: item.siteId,
@@ -10257,7 +10429,9 @@ async function executePullPlan(input) {
       records: input.pullRecords,
       resolution: resolution?.resolution,
       confirmOverwriteLocal: resolution?.confirmOverwriteLocal,
-      at: input.at
+      at: input.at,
+      documentSyncStates: input.documentSyncStates,
+      baselineStore: input.baselineStore
     }));
     index += 1;
   }
@@ -10373,124 +10547,6 @@ function isUnderRoot2(root, path) {
 }
 function canInferFromIssues(complete, issues) {
   return complete && issues.length === 0;
-}
-
-// src/sync/unified-bridge.ts
-function findLocalPathCollisions(states) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const state of Object.values(states)) {
-    const key = state.localPath.replace(/\\/g, "/").normalize("NFC").toLowerCase();
-    const list2 = groups.get(key) ?? [];
-    list2.push(state);
-    groups.set(key, list2);
-  }
-  const collisions = [];
-  for (const [pathKey, list2] of groups) {
-    if (list2.length < 2) continue;
-    const pageKeys = [...new Set(list2.map((item) => item.pageKey))];
-    if (pageKeys.length > 1) collisions.push(list2[0]?.localPath || pathKey);
-  }
-  return collisions;
-}
-function upsertUnifiedAfterPush(input) {
-  const locale = input.identity.locale || "en";
-  const pageKey = pageKeyFromIdentity(input.identity);
-  const key = documentSyncKey(input.siteId, pageKey, locale, input.identity.documentId, input.identity.version);
-  const previous = input.states[key];
-  let baseSnapshotId = previous?.baseSnapshotId;
-  if (input.baselines && input.baseContent != null) {
-    const snap = input.baselines.putSuccess({
-      siteId: input.siteId,
-      documentId: input.identity.documentId,
-      pageKey,
-      locale,
-      versionCode: input.identity.version,
-      contentHash: input.remoteHash || input.localHash,
-      content: input.baseContent,
-      at: input.at
-    });
-    baseSnapshotId = snap.id;
-  }
-  const state = {
-    siteId: input.siteId,
-    documentId: input.identity.documentId,
-    versionCode: input.identity.version,
-    locale,
-    pageKey,
-    localPath: input.localPath,
-    remotePath: input.remotePath,
-    remotePageId: input.remotePageId,
-    baseHash: input.remoteHash || input.localHash,
-    localHash: input.localHash,
-    remoteHash: input.remoteHash,
-    baseSnapshotId,
-    lastSyncedAt: input.at ?? Date.now(),
-    lastDirection: "push",
-    conflictStatus: "none",
-    migratedFrom: previous?.migratedFrom
-  };
-  input.states[key] = state;
-  return state;
-}
-function upsertUnifiedAfterPull(input) {
-  const pageKey = input.pageKey || `pull:${input.remotePageId}`;
-  const documentId = input.documentId || input.remotePageId;
-  const key = documentSyncKey(input.siteId, pageKey, input.locale, documentId, input.versionCode);
-  const previous = input.states[key];
-  const existingByPath = Object.values(input.states).find(
-    (item) => item.localPath.replace(/\\/g, "/").toLowerCase() === input.localPath.replace(/\\/g, "/").toLowerCase() && item.siteId === input.siteId
-  );
-  const useKey = existingByPath ? documentSyncKey(existingByPath.siteId, existingByPath.pageKey, existingByPath.locale, existingByPath.documentId, existingByPath.versionCode) : key;
-  const base = existingByPath || previous;
-  let baseSnapshotId = base?.baseSnapshotId;
-  if (input.baselines && input.baseContent != null) {
-    const snap = input.baselines.putSuccess({
-      siteId: input.siteId,
-      documentId: base?.documentId || documentId,
-      pageKey: base?.pageKey || pageKey,
-      locale: input.locale,
-      versionCode: base?.versionCode || input.versionCode,
-      contentHash: input.remoteHash || input.localHash,
-      content: input.baseContent,
-      at: input.at
-    });
-    baseSnapshotId = snap.id;
-  }
-  const state = {
-    siteId: input.siteId,
-    documentId: base?.documentId || documentId,
-    versionCode: base?.versionCode || input.versionCode,
-    locale: input.locale,
-    pageKey: base?.pageKey || pageKey,
-    localPath: input.localPath,
-    remotePath: input.remotePath,
-    remotePageId: input.remotePageId,
-    baseHash: input.remoteHash || input.localHash,
-    localHash: input.localHash,
-    remoteHash: input.remoteHash,
-    baseSnapshotId,
-    lastSyncedAt: input.at ?? Date.now(),
-    lastDirection: "pull",
-    conflictStatus: "none",
-    migratedFrom: base?.migratedFrom === "page-record" || base?.migratedFrom === "both" ? "both" : base?.migratedFrom || "pull-record"
-  };
-  input.states[useKey] = state;
-  if (useKey !== key && input.states[key] && useKey !== key) {
-    if (input.states[key]?.migratedFrom === "pull-record") delete input.states[key];
-  }
-  return state;
-}
-function markUnifiedConflict(states, localPath, message) {
-  const needle = localPath.replace(/\\/g, "/").toLowerCase();
-  for (const state of Object.values(states)) {
-    if (state.localPath.replace(/\\/g, "/").toLowerCase() !== needle) continue;
-    state.conflictStatus = "needs-merge";
-    if (message) state.lastError = message;
-  }
-}
-function findUnifiedByLocalPath(states, localPath) {
-  const needle = localPath.replace(/\\/g, "/").toLowerCase();
-  return Object.values(states).find((item) => item.localPath.replace(/\\/g, "/").toLowerCase() === needle);
 }
 
 // src/ui/pull-preview-modal.ts
@@ -10673,40 +10729,23 @@ async function executeChosen(plugin, plan, choice) {
       items: plan.items.map((item) => ({ ...item, selected: selected.has(itemKey(item)) || Boolean(choice.resolutions[itemKey(item)]) }))
     };
     const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
+    const states = plugin.documentSyncStates;
+    const baselines = plugin.baselineStore;
     const report = await executePullPlan({
       plan: scoped,
       contents: plugin.lastPullContents ?? /* @__PURE__ */ new Map(),
       vault: obsPullVault(plugin.app),
       pullRecords: plugin.pullRecords,
       resolutions: choice.resolutions,
-      client
+      client,
+      documentSyncStates: states,
+      baselineStore: baselines
     });
     plugin.lastPullReport = report;
-    const states = plugin.documentSyncStates;
-    const baselines = plugin.baselineStore;
     if (states) {
       const collisions = findLocalPathCollisions(states);
       if (collisions.length) {
         new import_obsidian7.Notice(`\u7EDF\u4E00\u540C\u6B65\u72B6\u6001\u68C0\u6D4B\u5230\u91CD\u590D\u672C\u5730\u6620\u5C04\uFF1A${collisions.slice(0, 3).join(", ")}${collisions.length > 3 ? "\u2026" : ""}`);
-      }
-      for (const item of report.items) {
-        if (item.action !== "created" && item.action !== "updated") continue;
-        const planItem = scoped.items.find((row) => row.localPath === item.localPath);
-        if (!planItem) continue;
-        const content = (plugin.lastPullContents ?? /* @__PURE__ */ new Map()).get(`${planItem.locale}::${planItem.remotePageId}`) ?? "";
-        const localHash = content ? await hashPullLocal(await obsPullVault(plugin.app).read(item.localPath)) : "";
-        upsertUnifiedAfterPull({
-          states,
-          baselines,
-          siteId: planItem.siteId,
-          remotePageId: planItem.remotePageId,
-          remotePath: planItem.remotePath,
-          locale: planItem.locale,
-          localPath: item.localPath,
-          localHash: localHash || (planItem.plannedLocalHash ?? ""),
-          remoteHash: planItem.remoteHash ?? "",
-          baseContent: content || void 0
-        });
       }
     }
     await plugin.persist();
@@ -16320,8 +16359,15 @@ async function syncOne(app, client, settings, store, site, job) {
     const blocked = publishBlockedReason(transformed);
     if (blocked) throw new Error(blocked);
     const localVersionCode = normalizeVersionCode(meta.versionCode) || normalizeVersionCode(meta.version) || normalizeVersionCode(identity.version);
-    const remoteVersionCode = extractRemoteVersionCode(remote?.content);
+    const remoteIdentity = extractRemoteIdentityMeta(remote?.content);
+    const remoteVersionCode = remoteIdentity.versionCode;
     if (remote) {
+      const remoteScope = remoteIdentity.documentId || remoteIdentity.pageKey || remoteIdentity.locale ? {
+        siteId,
+        documentId: remoteIdentity.documentId || identity.documentId,
+        pageKey: remoteIdentity.pageKey || identity.pageKey,
+        locale: remoteIdentity.locale || locale
+      } : void 0;
       const gate = evaluatePushVersionGate({
         localVersion: localVersionCode,
         remoteVersion: remoteVersionCode,
@@ -16331,7 +16377,8 @@ async function syncOne(app, client, settings, store, site, job) {
           documentId: identity.documentId,
           pageKey: identity.pageKey,
           locale
-        }
+        },
+        remoteScope
       });
       if (!gate.ok) {
         store.records[file.path] = pendingPageRecord({
@@ -16451,7 +16498,6 @@ async function syncOne(app, client, settings, store, site, job) {
       remoteHash: writtenHash,
       syncedAt: Date.now()
     });
-    await store.persist();
     if (store.documentSyncStates) {
       upsertUnifiedAfterPush({
         states: store.documentSyncStates,
@@ -16462,9 +16508,11 @@ async function syncOne(app, client, settings, store, site, job) {
         remotePath: saved.page.path || wikiPath,
         remotePageId: saved.page.id,
         localHash: contentHash,
-        remoteHash: writtenHash
+        remoteHash: writtenHash,
+        baseContent: contentWithMeta
       });
     }
+    await store.persist();
     return {
       localPath: file.path,
       wikiPath: saved.page.path || wikiPath,
