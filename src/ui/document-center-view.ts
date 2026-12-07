@@ -10,8 +10,12 @@ import {
   filterDocumentCenterRows,
   listConflictTodos,
   listFailedTasks,
+  mergeDocumentCenterIndex,
+  runBatchOpenSingleItemFlows,
   sliceVirtualWindow,
   sortDocumentCenterRows,
+  type BatchPlanItem,
+  type BatchPlanPreview,
   type DocumentCenterFilter,
   type DocumentCenterRow,
   type DocumentCenterSortKey,
@@ -37,6 +41,10 @@ export class DocumentCenterView extends ItemView {
   private panel: "files" | "tree" | "conflicts" | "recycle" | "failed" = "files";
   private selected = new Set<string>();
   private listScrollTop = 0;
+  private listViewportHeight = 640;
+  private batchPreview: BatchPlanPreview | null = null;
+  private batchCancelRequested = false;
+  private batchRunning = false;
   private expanded = new Set<string>();
 
   constructor(
@@ -79,6 +87,43 @@ export class DocumentCenterView extends ItemView {
       reviewBatches: this.plugin.reviewBatches,
       history: this.plugin.syncHistory,
     });
+    this.render();
+  }
+
+  /**
+   * P2-03: update only changed/removed paths via mergeDocumentCenterIndex.
+   * Mapping-config changes fall back to a full rebuild.
+   */
+  async refreshLocalIndexPartial(changedPaths: string[], removedPaths: string[] = []): Promise<void> {
+    const changed = changedPaths.map((path) => path.replace(/\\/g, "/"));
+    const removed = removedPaths.map((path) => path.replace(/\\/g, "/"));
+    if (changed.some((path) => (MAPPING_CONFIG_PATHS as readonly string[]).includes(path)) || !this.rows.length) {
+      await this.refreshLocalIndex();
+      return;
+    }
+    const files: Array<{ localPath: string; title: string; frontmatter: Record<string, unknown> }> = [];
+    for (const path of changed) {
+      if (removed.includes(path)) continue;
+      const file = this.plugin.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile) || file.extension !== "md") continue;
+      const cache = this.plugin.app.metadataCache.getFileCache(file);
+      const frontmatter = (cache?.frontmatter ?? {}) as Record<string, unknown>;
+      const title = typeof frontmatter.title === "string" ? frontmatter.title : file.basename;
+      files.push({ localPath: file.path, title, frontmatter });
+    }
+    const mappingRows = files.length ? await this.loadLocalMappingRows(files) : [];
+    const updated = files.length
+      ? aggregateDocumentCenter({
+          files,
+          mappingRows,
+          manifests: this.plugin.documentManifests,
+          pushRecords: this.plugin.records,
+          pullRecords: this.plugin.pullRecords,
+          reviewBatches: this.plugin.reviewBatches,
+          history: this.plugin.syncHistory,
+        })
+      : [];
+    this.rows = mergeDocumentCenterIndex(this.rows, updated, removed);
     this.render();
   }
 
@@ -155,6 +200,7 @@ export class DocumentCenterView extends ItemView {
         text.setValue(this.filter.query ?? "");
         text.onChange((value) => {
           this.filter = { ...this.filter, query: value };
+          this.listScrollTop = 0;
           this.render();
         });
       });
@@ -202,6 +248,7 @@ export class DocumentCenterView extends ItemView {
       dropdown.setValue(this.sortKey);
       dropdown.onChange((value) => {
         this.sortKey = value as DocumentCenterSortKey;
+        this.listScrollTop = 0;
         this.render();
       });
     });
@@ -216,7 +263,7 @@ export class DocumentCenterView extends ItemView {
     this.button(actions, "打开映射配置", () => {
       void openMappingConfig(this.plugin);
     });
-    this.button(actions, "批量计划预览", () => {
+    this.button(actions, "批量计划预览（不自动写入）", () => {
       this.showBatchPreview(visible);
     });
     this.button(actions, "全选当前列表", () => {
@@ -228,6 +275,8 @@ export class DocumentCenterView extends ItemView {
       this.selected.clear();
       this.render();
     });
+
+    if (this.batchPreview) this.renderBatchPreviewPanel(root, this.batchPreview);
 
     if (this.panel === "tree") {
       this.renderTree(root, buildDocumentCenterTree(visible));
@@ -254,8 +303,85 @@ export class DocumentCenterView extends ItemView {
   private showBatchPreview(rows: DocumentCenterRow[]): void {
     const selectedRows = rows.filter((row) => this.selected.has(row.localPath));
     const target = selectedRows.length ? selectedRows : rows.slice(0, 50);
-    const preview = buildBatchPlanPreview(target);
-    new Notice([preview.summary, ...preview.items.slice(0, 12).map((item) => `${item.action}: ${item.localPath} — ${item.reason}`)].join("\n"), 0);
+    this.batchPreview = buildBatchPlanPreview(target);
+    this.batchCancelRequested = false;
+    this.render();
+  }
+
+  private renderBatchPreviewPanel(root: HTMLElement, preview: BatchPlanPreview): void {
+    const panel = root.createDiv({ cls: "wiki-sync-batch-preview" });
+    panel.createEl("h3", { text: "批量计划预览" });
+    panel.createEl("p", { cls: "wiki-sync-muted", text: preview.modeLabel });
+    panel.createEl("p", { text: preview.summary });
+    const list = panel.createEl("ul");
+    for (const item of preview.items.slice(0, 100)) {
+      list.createEl("li", { text: `${item.action}: ${item.localPath} — ${item.reason}` });
+    }
+    if (preview.items.length > 100) {
+      panel.createEl("p", { cls: "wiki-sync-muted", text: `…另有 ${preview.items.length - 100} 项未展开显示` });
+    }
+    const actions = panel.createDiv({ cls: "wiki-sync-actions" });
+    this.button(actions, "逐项打开预览/合并（安全门禁复用单项流程）", () => {
+      void this.runBatchOpenFlows(preview);
+    });
+    this.button(actions, this.batchRunning ? "请求取消" : "关闭预览", () => {
+      if (this.batchRunning) {
+        this.batchCancelRequested = true;
+        new Notice("已请求取消批量打开");
+        return;
+      }
+      this.batchPreview = null;
+      this.render();
+    });
+  }
+
+  private async runBatchOpenFlows(preview: BatchPlanPreview): Promise<void> {
+    if (this.batchRunning) {
+      new Notice("批量打开仍在进行");
+      return;
+    }
+    this.batchRunning = true;
+    this.batchCancelRequested = false;
+    const notice = new Notice("正在按计划逐项打开…", 0);
+    try {
+      const { results, cancelled } = await runBatchOpenSingleItemFlows({
+        preview,
+        shouldCancel: () => this.batchCancelRequested,
+        onProgress: (done, total, item) => {
+          notice.setMessage(`批量打开 ${done + 1}/${total}：${item.localPath}`);
+        },
+        openItem: async (item: BatchPlanItem) => {
+          const row = this.rows.find((entry) => entry.localPath === item.localPath);
+          if (!row) throw new Error(`找不到行 ${item.localPath}`);
+          if (item.action === "open-merge") {
+            this.openConflict(row);
+            return;
+          }
+          if (item.action === "push-preview") {
+            await this.previewPush(row);
+            return;
+          }
+          if (item.action === "pull-preview") {
+            await this.previewPull(row);
+            return;
+          }
+        },
+      });
+      const opened = results.filter((item) => item.status === "opened").length;
+      const failed = results.filter((item) => item.status === "failed").length;
+      notice.hide();
+      new Notice(
+        cancelled
+          ? `批量打开已取消：成功打开 ${opened}，失败 ${failed}`
+          : `批量打开完成：成功打开 ${opened}，失败 ${failed}（均为单项预览入口，未绕过安全门禁）`,
+      );
+    } catch (error) {
+      notice.hide();
+      new Notice(`批量打开失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.batchRunning = false;
+      this.render();
+    }
   }
 
   private renderTree(root: HTMLElement, nodes: DocumentCenterTreeNode[]): void {
@@ -341,25 +467,40 @@ export class DocumentCenterView extends ItemView {
   }
 
   private renderTable(root: HTMLElement, rows: DocumentCenterRow[]): void {
-    const table = root.createEl("table", { cls: "wiki-sync-doc-table" });
+    const useVirtual = rows.length > 200;
+    const scroller = root.createDiv({ cls: "wiki-sync-virtual-scroll" });
+    scroller.style.maxHeight = "640px";
+    scroller.style.overflow = "auto";
+    scroller.style.position = "relative";
+
+    const table = scroller.createEl("table", { cls: "wiki-sync-doc-table" });
     const head = table.createEl("thead").createEl("tr");
     for (const label of ["选", "文档", "目标", "文档集", "技术版本", "推送", "拉取", "审核", "翻译", "最近操作", "操作"]) {
       head.createEl("th", { text: label });
     }
     const body = table.createEl("tbody");
+    const viewportHeight = Math.max(120, scroller.clientHeight || this.listViewportHeight);
+    this.listViewportHeight = viewportHeight;
+    const itemHeight = 44;
     const window = computeVirtualWindow({
       total: rows.length,
       scrollTop: this.listScrollTop,
-      viewportHeight: 640,
-      itemHeight: 44,
+      viewportHeight,
+      itemHeight,
     });
-    if (rows.length > 200) {
+    if (useVirtual) {
       root.createEl("p", {
         cls: "wiki-sync-muted",
-        text: `虚拟列表：显示 ${window.start + 1}-${window.end} / ${rows.length}（滚动位置 ${this.listScrollTop}px）`,
+        text: `虚拟列表：显示 ${window.start + 1}-${window.end} / ${rows.length}（滚动 ${Math.round(this.listScrollTop)}px）`,
       });
+      const topPad = body.createEl("tr");
+      const topCell = topPad.createEl("td");
+      topCell.colSpan = 11;
+      topCell.style.height = `${window.offset}px`;
+      topCell.style.padding = "0";
+      topCell.style.border = "none";
     }
-    const visibleRows = rows.length > 200 ? sliceVirtualWindow(rows, window) : rows;
+    const visibleRows = useVirtual ? sliceVirtualWindow(rows, window) : rows;
     for (const row of visibleRows) {
       const tr = body.createEl("tr");
       const selectTd = tr.createEl("td");
@@ -382,6 +523,23 @@ export class DocumentCenterView extends ItemView {
       tr.createEl("td", { text: row.translationStale ? "源语言已更新/翻译过期" : "最新" });
       tr.createEl("td", { text: this.recentLabel(row) });
       this.renderRowActions(tr.createEl("td"), row);
+    }
+    if (useVirtual) {
+      const bottomPad = body.createEl("tr");
+      const bottomCell = bottomPad.createEl("td");
+      bottomCell.colSpan = 11;
+      const bottomHeight = Math.max(0, window.scrollHeight - window.offset - visibleRows.length * itemHeight);
+      bottomCell.style.height = `${bottomHeight}px`;
+      bottomCell.style.padding = "0";
+      bottomCell.style.border = "none";
+      scroller.scrollTop = this.listScrollTop;
+      scroller.addEventListener("scroll", () => {
+        const next = scroller.scrollTop;
+        if (Math.abs(next - this.listScrollTop) < 1) return;
+        this.listScrollTop = next;
+        this.listViewportHeight = scroller.clientHeight || this.listViewportHeight;
+        this.render();
+      }, { passive: true });
     }
   }
 

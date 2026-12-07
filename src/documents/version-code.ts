@@ -12,7 +12,7 @@ export interface ParsedVersionCode {
   build: string[];
 }
 
-const CORE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
+const CORE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
 
 export function parseVersionCode(input: string | null | undefined): ParsedVersionCode | null {
   if (input == null) return null;
@@ -26,7 +26,7 @@ export function parseVersionCode(input: string | null | undefined): ParsedVersio
   if (![major, minor, patch].every((n) => Number.isInteger(n) && n >= 0)) return null;
   const prerelease = match[4] ? match[4].split(".").filter(Boolean) : [];
   const build = match[5] ? match[5].split(".").filter(Boolean) : [];
-  if (prerelease.some((part) => !/^(?:0|[1-9]\d*|[0-9A-Za-z-]+)$/.test(part))) return null;
+  if (prerelease.some((part) => !isValidPrereleaseIdent(part))) return null;
   return { raw, major, minor, patch, prerelease, build };
 }
 
@@ -37,8 +37,8 @@ export function normalizeVersionCode(input: string | null | undefined): string |
   if (!raw) return null;
   const parsed = parseVersionCode(raw);
   if (parsed) return parsed.raw;
-  if (/^\d+$/.test(raw)) return `${raw}.0.0`;
-  if (/^\d+\.\d+$/.test(raw)) return `${raw}.0`;
+  if (/^(0|[1-9]\d*)$/.test(raw)) return `${raw}.0.0`;
+  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(raw)) return `${raw}.0`;
   return null;
 }
 
@@ -75,16 +75,25 @@ function comparePrerelease(a: string[], b: string[]): number {
     const leftNum = /^\d+$/.test(left);
     const rightNum = /^\d+$/.test(right);
     if (leftNum && rightNum) {
-      const diff = Number(left) - Number(right);
-      if (diff !== 0) return diff;
+      // Avoid Number precision loss: no-leading-zero digits compare by length then ASCII.
+      if (left.length !== right.length) return left.length - right.length;
+      if (left < right) return -1;
+      if (left > right) return 1;
       continue;
     }
     if (leftNum && !rightNum) return -1;
     if (!leftNum && rightNum) return 1;
-    const cmp = left.localeCompare(right);
-    if (cmp !== 0) return cmp;
+    // SemVer: ASCII order (code unit order matches for this charset).
+    if (left < right) return -1;
+    if (left > right) return 1;
   }
   return 0;
+}
+
+function isValidPrereleaseIdent(part: string): boolean {
+  if (!part) return false;
+  if (/^\d+$/.test(part)) return /^(?:0|[1-9]\d*)$/.test(part);
+  return /^[0-9A-Za-z-]+$/.test(part);
 }
 
 export type VersionGateDecision =

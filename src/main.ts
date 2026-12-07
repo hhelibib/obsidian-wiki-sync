@@ -431,17 +431,35 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
 
   private registerLocalDocumentCenterEvents(): void {
     let timer: number | undefined;
-    const schedule = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        this.refreshDocumentCenterView();
-      }, 300);
+    const pendingChanged = new Set<string>();
+    const pendingRemoved = new Set<string>();
+    const flush = () => {
+      const changed = [...pendingChanged];
+      const removed = [...pendingRemoved];
+      pendingChanged.clear();
+      pendingRemoved.clear();
+      this.refreshDocumentCenterViewPartial(changed, removed);
     };
-    this.registerEvent(this.app.vault.on("create", schedule));
-    this.registerEvent(this.app.vault.on("modify", schedule));
-    this.registerEvent(this.app.vault.on("delete", schedule));
-    this.registerEvent(this.app.vault.on("rename", schedule));
-    this.registerEvent(this.app.metadataCache.on("changed", schedule));
+    const schedule = (changed: string[] = [], removed: string[] = []) => {
+      for (const path of changed) pendingChanged.add(path);
+      for (const path of removed) pendingRemoved.add(path);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(flush, 300);
+    };
+    this.registerEvent(this.app.vault.on("create", (file) => schedule([file.path])));
+    this.registerEvent(this.app.vault.on("modify", (file) => schedule([file.path])));
+    this.registerEvent(this.app.vault.on("delete", (file) => schedule([], [file.path])));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => schedule([file.path], [oldPath])));
+    this.registerEvent(this.app.metadataCache.on("changed", (file) => schedule([file.path])));
+  }
+
+  refreshDocumentCenterViewPartial(changedPaths: string[], removedPaths: string[] = []): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_CENTER_VIEW_TYPE)) {
+      const view = leaf.view;
+      if (view instanceof DocumentCenterView) {
+        void view.refreshLocalIndexPartial(changedPaths, removedPaths);
+      }
+    }
   }
 
 

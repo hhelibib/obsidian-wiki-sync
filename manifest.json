@@ -3,7 +3,7 @@
   "name": "Obsidian Wiki Sync",
   "version": "0.8.1",
   "minAppVersion": "1.11.5",
-  "description": "把 Obsidian 笔记推送到自建 Wiki.js 3，并支持预览后从指定范围拉取（显式路径与目录映射）。",
+  "description": "在 Obsidian 与自建 Wiki.js 3 之间同步并管理 Markdown 文档（推送、拉取、合并与版本）。",
   "author": "ckfine",
   "isDesktopOnly": false
 }

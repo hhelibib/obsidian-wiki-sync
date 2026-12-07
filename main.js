@@ -9311,7 +9311,7 @@ function formatStamp(at) {
 }
 
 // src/documents/version-code.ts
-var CORE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
+var CORE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
 function parseVersionCode(input) {
   if (input == null) return null;
   const raw = String(input).trim();
@@ -9324,7 +9324,7 @@ function parseVersionCode(input) {
   if (![major, minor, patch].every((n) => Number.isInteger(n) && n >= 0)) return null;
   const prerelease = match[4] ? match[4].split(".").filter(Boolean) : [];
   const build = match[5] ? match[5].split(".").filter(Boolean) : [];
-  if (prerelease.some((part) => !/^(?:0|[1-9]\d*|[0-9A-Za-z-]+)$/.test(part))) return null;
+  if (prerelease.some((part) => !isValidPrereleaseIdent(part))) return null;
   return { raw, major, minor, patch, prerelease, build };
 }
 function normalizeVersionCode(input) {
@@ -9333,8 +9333,8 @@ function normalizeVersionCode(input) {
   if (!raw) return null;
   const parsed = parseVersionCode(raw);
   if (parsed) return parsed.raw;
-  if (/^\d+$/.test(raw)) return `${raw}.0.0`;
-  if (/^\d+\.\d+$/.test(raw)) return `${raw}.0`;
+  if (/^(0|[1-9]\d*)$/.test(raw)) return `${raw}.0.0`;
+  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(raw)) return `${raw}.0`;
   return null;
 }
 function compareVersionCode(a, b) {
@@ -9361,16 +9361,22 @@ function comparePrerelease(a, b) {
     const leftNum = /^\d+$/.test(left);
     const rightNum = /^\d+$/.test(right);
     if (leftNum && rightNum) {
-      const diff = Number(left) - Number(right);
-      if (diff !== 0) return diff;
+      if (left.length !== right.length) return left.length - right.length;
+      if (left < right) return -1;
+      if (left > right) return 1;
       continue;
     }
     if (leftNum && !rightNum) return -1;
     if (!leftNum && rightNum) return 1;
-    const cmp = left.localeCompare(right);
-    if (cmp !== 0) return cmp;
+    if (left < right) return -1;
+    if (left > right) return 1;
   }
   return 0;
+}
+function isValidPrereleaseIdent(part) {
+  if (!part) return false;
+  if (/^\d+$/.test(part)) return /^(?:0|[1-9]\d*)$/.test(part);
+  return /^[0-9A-Za-z-]+$/.test(part);
 }
 function assertSameVersionScope(local, remote) {
   if (local.siteId !== remote.siteId) return "siteId \u4E0D\u4E00\u81F4\uFF0C\u62D2\u7EDD\u8DE8\u7AD9\u70B9\u6BD4\u8F83\u7248\u672C";
@@ -11204,11 +11210,12 @@ function computeVirtualWindow(input) {
   const itemHeight = Math.max(1, input.itemHeight);
   const overscan = input.overscan ?? 8;
   const total = Math.max(0, input.total);
-  if (total === 0) return { start: 0, end: 0, offset: 0, total: 0, itemHeight };
+  const scrollHeight = total * itemHeight;
+  if (total === 0) return { start: 0, end: 0, offset: 0, total: 0, itemHeight, scrollHeight: 0 };
   const visible = Math.ceil(Math.max(1, input.viewportHeight) / itemHeight);
   const start = Math.max(0, Math.floor(Math.max(0, input.scrollTop) / itemHeight) - overscan);
   const end = Math.min(total, start + visible + overscan * 2);
-  return { start, end, offset: start * itemHeight, total, itemHeight };
+  return { start, end, offset: start * itemHeight, total, itemHeight, scrollHeight };
 }
 function sliceVirtualWindow(items, window2) {
   return items.slice(window2.start, window2.end);
@@ -11322,8 +11329,41 @@ function buildBatchPlanPreview(rows) {
   return {
     selected: rows.length,
     items,
-    summary: `\u5DF2\u9009 ${rows.length} \u9879\uFF0C\u5176\u4E2D ${actionable} \u9879\u53EF\u8FDB\u5165\u8BA1\u5212\u9884\u89C8\uFF08\u4E0D\u4F1A\u81EA\u52A8\u6267\u884C\u5199\u5165\uFF09`
+    modeLabel: "\u6279\u91CF\u9884\u89C8 / \u6253\u5F00\u5355\u9879\u5904\u7406\uFF08\u4E0D\u4F1A\u4E00\u952E\u5199\u5165\u8FDC\u7AEF\u6216\u8986\u76D6\u672C\u5730\uFF09",
+    summary: `\u5DF2\u9009 ${rows.length} \u9879\uFF0C\u5176\u4E2D ${actionable} \u9879\u53EF\u8FDB\u5165\u5355\u9879\u9884\u89C8\uFF1B\u672C\u9762\u677F\u4E0D\u4F1A\u81EA\u52A8\u6267\u884C\u5199\u5165`
   };
+}
+async function runBatchOpenSingleItemFlows(input) {
+  const actionable = input.preview.items.filter((item) => item.action !== "skip");
+  const results = [];
+  let cancelled = false;
+  let done = 0;
+  for (const item of actionable) {
+    if (input.shouldCancel?.()) {
+      cancelled = true;
+      results.push({ localPath: item.localPath, action: item.action, status: "cancelled" });
+      break;
+    }
+    input.onProgress?.(done, actionable.length, item);
+    try {
+      await input.openItem(item);
+      results.push({ localPath: item.localPath, action: item.action, status: "opened" });
+    } catch (error) {
+      results.push({
+        localPath: item.localPath,
+        action: item.action,
+        status: "failed",
+        message: error instanceof Error ? error.message : String(error)
+      });
+    }
+    done += 1;
+  }
+  for (const item of input.preview.items) {
+    if (item.action === "skip") {
+      results.push({ localPath: item.localPath, action: "skip", status: "skipped", message: item.reason });
+    }
+  }
+  return { results, cancelled };
 }
 
 // src/document-center/conflict-todo.ts
@@ -11343,6 +11383,14 @@ function listConflictTodos(rows) {
 }
 function listFailedTasks(rows) {
   return rows.filter((row) => row.pushStatus === "error" || Boolean(row.lastError)).slice().sort((a, b) => a.localPath.localeCompare(b.localPath));
+}
+
+// src/document-center/incremental.ts
+function mergeDocumentCenterIndex(previous, updated, removedPaths = []) {
+  const map2 = new Map(previous.map((row) => [row.localPath.replace(/\\/g, "/"), row]));
+  for (const path of removedPaths) map2.delete(path.replace(/\\/g, "/"));
+  for (const row of updated) map2.set(row.localPath.replace(/\\/g, "/"), row);
+  return [...map2.values()].sort((a, b) => a.localPath.localeCompare(b.localPath));
 }
 
 // src/plugin/deletion-commands.ts
@@ -14657,6 +14705,10 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
     this.panel = "files";
     this.selected = /* @__PURE__ */ new Set();
     this.listScrollTop = 0;
+    this.listViewportHeight = 640;
+    this.batchPreview = null;
+    this.batchCancelRequested = false;
+    this.batchRunning = false;
     this.expanded = /* @__PURE__ */ new Set();
   }
   getViewType() {
@@ -14688,6 +14740,40 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
       reviewBatches: this.plugin.reviewBatches,
       history: this.plugin.syncHistory
     });
+    this.render();
+  }
+  /**
+   * P2-03: update only changed/removed paths via mergeDocumentCenterIndex.
+   * Mapping-config changes fall back to a full rebuild.
+   */
+  async refreshLocalIndexPartial(changedPaths, removedPaths = []) {
+    const changed = changedPaths.map((path) => path.replace(/\\/g, "/"));
+    const removed = removedPaths.map((path) => path.replace(/\\/g, "/"));
+    if (changed.some((path) => MAPPING_CONFIG_PATHS.includes(path)) || !this.rows.length) {
+      await this.refreshLocalIndex();
+      return;
+    }
+    const files = [];
+    for (const path of changed) {
+      if (removed.includes(path)) continue;
+      const file = this.plugin.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof import_obsidian14.TFile) || file.extension !== "md") continue;
+      const cache = this.plugin.app.metadataCache.getFileCache(file);
+      const frontmatter = cache?.frontmatter ?? {};
+      const title = typeof frontmatter.title === "string" ? frontmatter.title : file.basename;
+      files.push({ localPath: file.path, title, frontmatter });
+    }
+    const mappingRows = files.length ? await this.loadLocalMappingRows(files) : [];
+    const updated = files.length ? aggregateDocumentCenter({
+      files,
+      mappingRows,
+      manifests: this.plugin.documentManifests,
+      pushRecords: this.plugin.records,
+      pullRecords: this.plugin.pullRecords,
+      reviewBatches: this.plugin.reviewBatches,
+      history: this.plugin.syncHistory
+    }) : [];
+    this.rows = mergeDocumentCenterIndex(this.rows, updated, removed);
     this.render();
   }
   async loadLocalMappingRows(files) {
@@ -14754,6 +14840,7 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
       text.setValue(this.filter.query ?? "");
       text.onChange((value) => {
         this.filter = { ...this.filter, query: value };
+        this.listScrollTop = 0;
         this.render();
       });
     });
@@ -14801,6 +14888,7 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
       dropdown.setValue(this.sortKey);
       dropdown.onChange((value) => {
         this.sortKey = value;
+        this.listScrollTop = 0;
         this.render();
       });
     });
@@ -14814,7 +14902,7 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
     this.button(actions, "\u6253\u5F00\u6620\u5C04\u914D\u7F6E", () => {
       void openMappingConfig(this.plugin);
     });
-    this.button(actions, "\u6279\u91CF\u8BA1\u5212\u9884\u89C8", () => {
+    this.button(actions, "\u6279\u91CF\u8BA1\u5212\u9884\u89C8\uFF08\u4E0D\u81EA\u52A8\u5199\u5165\uFF09", () => {
       this.showBatchPreview(visible);
     });
     this.button(actions, "\u5168\u9009\u5F53\u524D\u5217\u8868", () => {
@@ -14826,6 +14914,7 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
       this.selected.clear();
       this.render();
     });
+    if (this.batchPreview) this.renderBatchPreviewPanel(root, this.batchPreview);
     if (this.panel === "tree") {
       this.renderTree(root, buildDocumentCenterTree(visible));
       return;
@@ -14849,8 +14938,81 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
   showBatchPreview(rows) {
     const selectedRows = rows.filter((row) => this.selected.has(row.localPath));
     const target = selectedRows.length ? selectedRows : rows.slice(0, 50);
-    const preview = buildBatchPlanPreview(target);
-    new import_obsidian14.Notice([preview.summary, ...preview.items.slice(0, 12).map((item) => `${item.action}: ${item.localPath} \u2014 ${item.reason}`)].join("\n"), 0);
+    this.batchPreview = buildBatchPlanPreview(target);
+    this.batchCancelRequested = false;
+    this.render();
+  }
+  renderBatchPreviewPanel(root, preview) {
+    const panel = root.createDiv({ cls: "wiki-sync-batch-preview" });
+    panel.createEl("h3", { text: "\u6279\u91CF\u8BA1\u5212\u9884\u89C8" });
+    panel.createEl("p", { cls: "wiki-sync-muted", text: preview.modeLabel });
+    panel.createEl("p", { text: preview.summary });
+    const list2 = panel.createEl("ul");
+    for (const item of preview.items.slice(0, 100)) {
+      list2.createEl("li", { text: `${item.action}: ${item.localPath} \u2014 ${item.reason}` });
+    }
+    if (preview.items.length > 100) {
+      panel.createEl("p", { cls: "wiki-sync-muted", text: `\u2026\u53E6\u6709 ${preview.items.length - 100} \u9879\u672A\u5C55\u5F00\u663E\u793A` });
+    }
+    const actions = panel.createDiv({ cls: "wiki-sync-actions" });
+    this.button(actions, "\u9010\u9879\u6253\u5F00\u9884\u89C8/\u5408\u5E76\uFF08\u5B89\u5168\u95E8\u7981\u590D\u7528\u5355\u9879\u6D41\u7A0B\uFF09", () => {
+      void this.runBatchOpenFlows(preview);
+    });
+    this.button(actions, this.batchRunning ? "\u8BF7\u6C42\u53D6\u6D88" : "\u5173\u95ED\u9884\u89C8", () => {
+      if (this.batchRunning) {
+        this.batchCancelRequested = true;
+        new import_obsidian14.Notice("\u5DF2\u8BF7\u6C42\u53D6\u6D88\u6279\u91CF\u6253\u5F00");
+        return;
+      }
+      this.batchPreview = null;
+      this.render();
+    });
+  }
+  async runBatchOpenFlows(preview) {
+    if (this.batchRunning) {
+      new import_obsidian14.Notice("\u6279\u91CF\u6253\u5F00\u4ECD\u5728\u8FDB\u884C");
+      return;
+    }
+    this.batchRunning = true;
+    this.batchCancelRequested = false;
+    const notice = new import_obsidian14.Notice("\u6B63\u5728\u6309\u8BA1\u5212\u9010\u9879\u6253\u5F00\u2026", 0);
+    try {
+      const { results, cancelled } = await runBatchOpenSingleItemFlows({
+        preview,
+        shouldCancel: () => this.batchCancelRequested,
+        onProgress: (done, total, item) => {
+          notice.setMessage(`\u6279\u91CF\u6253\u5F00 ${done + 1}/${total}\uFF1A${item.localPath}`);
+        },
+        openItem: async (item) => {
+          const row = this.rows.find((entry) => entry.localPath === item.localPath);
+          if (!row) throw new Error(`\u627E\u4E0D\u5230\u884C ${item.localPath}`);
+          if (item.action === "open-merge") {
+            this.openConflict(row);
+            return;
+          }
+          if (item.action === "push-preview") {
+            await this.previewPush(row);
+            return;
+          }
+          if (item.action === "pull-preview") {
+            await this.previewPull(row);
+            return;
+          }
+        }
+      });
+      const opened = results.filter((item) => item.status === "opened").length;
+      const failed = results.filter((item) => item.status === "failed").length;
+      notice.hide();
+      new import_obsidian14.Notice(
+        cancelled ? `\u6279\u91CF\u6253\u5F00\u5DF2\u53D6\u6D88\uFF1A\u6210\u529F\u6253\u5F00 ${opened}\uFF0C\u5931\u8D25 ${failed}` : `\u6279\u91CF\u6253\u5F00\u5B8C\u6210\uFF1A\u6210\u529F\u6253\u5F00 ${opened}\uFF0C\u5931\u8D25 ${failed}\uFF08\u5747\u4E3A\u5355\u9879\u9884\u89C8\u5165\u53E3\uFF0C\u672A\u7ED5\u8FC7\u5B89\u5168\u95E8\u7981\uFF09`
+      );
+    } catch (error) {
+      notice.hide();
+      new import_obsidian14.Notice(`\u6279\u91CF\u6253\u5F00\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.batchRunning = false;
+      this.render();
+    }
   }
   renderTree(root, nodes) {
     const box = root.createDiv({ cls: "wiki-sync-doc-tree" });
@@ -14931,25 +15093,39 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
     }
   }
   renderTable(root, rows) {
-    const table = root.createEl("table", { cls: "wiki-sync-doc-table" });
+    const useVirtual = rows.length > 200;
+    const scroller = root.createDiv({ cls: "wiki-sync-virtual-scroll" });
+    scroller.style.maxHeight = "640px";
+    scroller.style.overflow = "auto";
+    scroller.style.position = "relative";
+    const table = scroller.createEl("table", { cls: "wiki-sync-doc-table" });
     const head = table.createEl("thead").createEl("tr");
     for (const label2 of ["\u9009", "\u6587\u6863", "\u76EE\u6807", "\u6587\u6863\u96C6", "\u6280\u672F\u7248\u672C", "\u63A8\u9001", "\u62C9\u53D6", "\u5BA1\u6838", "\u7FFB\u8BD1", "\u6700\u8FD1\u64CD\u4F5C", "\u64CD\u4F5C"]) {
       head.createEl("th", { text: label2 });
     }
     const body = table.createEl("tbody");
+    const viewportHeight = Math.max(120, scroller.clientHeight || this.listViewportHeight);
+    this.listViewportHeight = viewportHeight;
+    const itemHeight = 44;
     const window2 = computeVirtualWindow({
       total: rows.length,
       scrollTop: this.listScrollTop,
-      viewportHeight: 640,
-      itemHeight: 44
+      viewportHeight,
+      itemHeight
     });
-    if (rows.length > 200) {
+    if (useVirtual) {
       root.createEl("p", {
         cls: "wiki-sync-muted",
-        text: `\u865A\u62DF\u5217\u8868\uFF1A\u663E\u793A ${window2.start + 1}-${window2.end} / ${rows.length}\uFF08\u6EDA\u52A8\u4F4D\u7F6E ${this.listScrollTop}px\uFF09`
+        text: `\u865A\u62DF\u5217\u8868\uFF1A\u663E\u793A ${window2.start + 1}-${window2.end} / ${rows.length}\uFF08\u6EDA\u52A8 ${Math.round(this.listScrollTop)}px\uFF09`
       });
+      const topPad = body.createEl("tr");
+      const topCell = topPad.createEl("td");
+      topCell.colSpan = 11;
+      topCell.style.height = `${window2.offset}px`;
+      topCell.style.padding = "0";
+      topCell.style.border = "none";
     }
-    const visibleRows = rows.length > 200 ? sliceVirtualWindow(rows, window2) : rows;
+    const visibleRows = useVirtual ? sliceVirtualWindow(rows, window2) : rows;
     for (const row of visibleRows) {
       const tr = body.createEl("tr");
       const selectTd = tr.createEl("td");
@@ -14972,6 +15148,23 @@ var DocumentCenterView = class extends import_obsidian14.ItemView {
       tr.createEl("td", { text: row.translationStale ? "\u6E90\u8BED\u8A00\u5DF2\u66F4\u65B0/\u7FFB\u8BD1\u8FC7\u671F" : "\u6700\u65B0" });
       tr.createEl("td", { text: this.recentLabel(row) });
       this.renderRowActions(tr.createEl("td"), row);
+    }
+    if (useVirtual) {
+      const bottomPad = body.createEl("tr");
+      const bottomCell = bottomPad.createEl("td");
+      bottomCell.colSpan = 11;
+      const bottomHeight = Math.max(0, window2.scrollHeight - window2.offset - visibleRows.length * itemHeight);
+      bottomCell.style.height = `${bottomHeight}px`;
+      bottomCell.style.padding = "0";
+      bottomCell.style.border = "none";
+      scroller.scrollTop = this.listScrollTop;
+      scroller.addEventListener("scroll", () => {
+        const next = scroller.scrollTop;
+        if (Math.abs(next - this.listScrollTop) < 1) return;
+        this.listScrollTop = next;
+        this.listViewportHeight = scroller.clientHeight || this.listViewportHeight;
+        this.render();
+      }, { passive: true });
     }
   }
   renderCards(root, rows) {
@@ -19785,17 +19978,34 @@ var WikiSyncPlugin = class extends import_obsidian20.Plugin {
   }
   registerLocalDocumentCenterEvents() {
     let timer;
-    const schedule = () => {
-      if (timer !== void 0) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        this.refreshDocumentCenterView();
-      }, 300);
+    const pendingChanged = /* @__PURE__ */ new Set();
+    const pendingRemoved = /* @__PURE__ */ new Set();
+    const flush = () => {
+      const changed = [...pendingChanged];
+      const removed = [...pendingRemoved];
+      pendingChanged.clear();
+      pendingRemoved.clear();
+      this.refreshDocumentCenterViewPartial(changed, removed);
     };
-    this.registerEvent(this.app.vault.on("create", schedule));
-    this.registerEvent(this.app.vault.on("modify", schedule));
-    this.registerEvent(this.app.vault.on("delete", schedule));
-    this.registerEvent(this.app.vault.on("rename", schedule));
-    this.registerEvent(this.app.metadataCache.on("changed", schedule));
+    const schedule = (changed = [], removed = []) => {
+      for (const path of changed) pendingChanged.add(path);
+      for (const path of removed) pendingRemoved.add(path);
+      if (timer !== void 0) window.clearTimeout(timer);
+      timer = window.setTimeout(flush, 300);
+    };
+    this.registerEvent(this.app.vault.on("create", (file) => schedule([file.path])));
+    this.registerEvent(this.app.vault.on("modify", (file) => schedule([file.path])));
+    this.registerEvent(this.app.vault.on("delete", (file) => schedule([], [file.path])));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => schedule([file.path], [oldPath])));
+    this.registerEvent(this.app.metadataCache.on("changed", (file) => schedule([file.path])));
+  }
+  refreshDocumentCenterViewPartial(changedPaths, removedPaths = []) {
+    for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_CENTER_VIEW_TYPE)) {
+      const view = leaf.view;
+      if (view instanceof DocumentCenterView) {
+        void view.refreshLocalIndexPartial(changedPaths, removedPaths);
+      }
+    }
   }
   async createDocumentCollection(input) {
     return await createDocumentCollection(this, input);

@@ -1,7 +1,7 @@
 {
   "name": "obsidian-wiki-sync",
   "version": "0.8.1",
-  "description": "Push Obsidian notes one-way to a self-hosted Wiki.js 3 site (explicit paths and directory mapping).",
+  "description": "Synchronize and manage Obsidian Markdown documents with a self-hosted Wiki.js 3 site.",
   "private": true,
   "license": "MIT",
   "scripts": {
