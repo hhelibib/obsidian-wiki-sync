@@ -42,7 +42,7 @@ export function upsertUnifiedAfterPush(input: {
 }): DocumentSyncState {
   const locale = input.identity.locale || "en";
   const pageKey = pageKeyFromIdentity(input.identity);
-  const key = documentSyncKey(input.siteId, pageKey, locale);
+  const key = documentSyncKey(input.siteId, pageKey, locale, input.identity.documentId, input.identity.version);
   const previous = input.states[key];
   let baseSnapshotId = previous?.baseSnapshotId;
   if (input.baselines && input.baseContent != null) {
@@ -98,14 +98,16 @@ export function upsertUnifiedAfterPull(input: {
 }): DocumentSyncState {
   const pageKey = input.pageKey || `pull:${input.remotePageId}`;
   const documentId = input.documentId || input.remotePageId;
-  const key = documentSyncKey(input.siteId, pageKey, input.locale);
+  const key = documentSyncKey(input.siteId, pageKey, input.locale, documentId, input.versionCode);
   const previous = input.states[key];
   // Prefer an existing push-side identity on the same local path.
   const existingByPath = Object.values(input.states).find(
     (item) => item.localPath.replace(/\\/g, "/").toLowerCase() === input.localPath.replace(/\\/g, "/").toLowerCase()
       && item.siteId === input.siteId,
   );
-  const useKey = existingByPath ? documentSyncKey(existingByPath.siteId, existingByPath.pageKey, existingByPath.locale) : key;
+  const useKey = existingByPath
+    ? documentSyncKey(existingByPath.siteId, existingByPath.pageKey, existingByPath.locale, existingByPath.documentId, existingByPath.versionCode)
+    : key;
   const base = existingByPath || previous;
   let baseSnapshotId = base?.baseSnapshotId;
   if (input.baselines && input.baseContent != null) {

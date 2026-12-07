@@ -33,8 +33,15 @@ export function buildDeletionPlanItem(input: BuildDeletionPlanInput): DeletionPl
     return finish(base, "blocked-missing-remote", "缺少远端 Page ID，拒绝按路径模糊删除", false);
   }
 
-  const baseline = state.remoteHash || state.baseHash;
-  if (baseline && input.observedRemoteHash && input.observedRemoteHash !== baseline) {
+  const baseline = (state.remoteHash || state.baseHash || "").trim();
+  const observed = (input.observedRemoteHash ?? "").trim();
+  if (!baseline) {
+    return finish(base, "blocked-missing-hash", "缺少可靠基线 Hash，禁止删除", false);
+  }
+  if (!observed) {
+    return finish(base, "blocked-missing-hash", "未能读取本次远端 Hash，禁止删除", false);
+  }
+  if (observed !== baseline) {
     return finish(base, "blocked-hash-mismatch", "远端内容与基线不一致，禁止自动删除，请人工复核", false);
   }
 

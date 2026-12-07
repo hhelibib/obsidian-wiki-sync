@@ -1523,8 +1523,43 @@ function isStatus(value) {
 }
 
 // src/sync/state.ts
-function documentSyncKey(siteId, pageKey, locale) {
-  return `${siteId}::${pageKey}::${locale}`;
+function documentSyncKey(siteId, pageKey, locale, documentId, versionCode) {
+  const doc = (documentId ?? "").trim();
+  const ver = (versionCode ?? "").trim();
+  return `${siteId}::${doc}::${ver}::${pageKey}::${locale}`;
+}
+function migrateDocumentSyncKeyMap(states) {
+  const out = {};
+  const conflicts = [];
+  let migrated = 0;
+  for (const [oldKey, state] of Object.entries(states)) {
+    const newKey = documentSyncKey(
+      state.siteId,
+      state.pageKey,
+      state.locale,
+      state.documentId,
+      state.versionCode
+    );
+    if (oldKey !== newKey) migrated += 1;
+    if (!out[newKey]) {
+      out[newKey] = state;
+      continue;
+    }
+    const keptKey = newKey;
+    const loserKey = `${newKey}::conflict:${oldKey}`;
+    out[loserKey] = {
+      ...state,
+      conflictStatus: "needs-merge",
+      lastError: state.lastError || `sync-key-migration-conflict:${oldKey}`
+    };
+    out[keptKey] = {
+      ...out[keptKey],
+      conflictStatus: "needs-merge",
+      lastError: out[keptKey].lastError || `sync-key-migration-conflict:${oldKey}`
+    };
+    conflicts.push({ legacyKey: oldKey, newKey, keptKey });
+  }
+  return { migrated, conflicts, states: out };
 }
 function pageKeyFromIdentity(identity) {
   return identity.pageKey || `${identity.documentId}/${identity.version}/${identity.locale}`;
@@ -1555,7 +1590,7 @@ function migrateToDocumentSyncStates(input) {
       lastError: record.lastError,
       migratedFrom: "page-record"
     };
-    const key = documentSyncKey(siteId, pageKey, locale);
+    const key = documentSyncKey(siteId, pageKey, locale, record.identity.documentId, record.identity.version);
     out[key] = state;
     byLocal.set(normalizePath(record.localPath), state);
   }
@@ -1597,7 +1632,7 @@ function migrateToDocumentSyncStates(input) {
       lastError: record.lastError,
       migratedFrom: "pull-record"
     };
-    out[documentSyncKey(siteId, pageKey, locale)] = state;
+    out[documentSyncKey(siteId, pageKey, locale, record.remotePageId, void 0)] = state;
     byLocal.set(localKey, state);
   }
   return out;
@@ -9382,10 +9417,27 @@ function evaluatePullVersionGate(input) {
   }
   const localRaw = input.localVersion?.trim();
   const remoteRaw = input.remoteVersion?.trim();
-  if (!localRaw && !remoteRaw) return { ok: true, relation: "equal" };
+  const localExists = input.localFileExists === true;
+  if (!localRaw && !remoteRaw) {
+    if (localExists) {
+      return {
+        ok: false,
+        code: "missing-local",
+        message: "\u672C\u5730\u6587\u4EF6\u7F3A\u5C11 versionCode \u4E14\u8FDC\u7AEF\u4E5F\u65E0\u7248\u672C\uFF0C\u5DF2\u963B\u6B62\u81EA\u52A8\u8986\u76D6\uFF1B\u8BF7\u5148\u8BA4\u9886\u6216\u8FC1\u79FB"
+      };
+    }
+    return { ok: true, relation: "equal" };
+  }
   if (!localRaw && remoteRaw) {
     const remote2 = parseVersionCode(remoteRaw);
     if (!remote2) return { ok: false, code: "invalid-remote", message: "\u8FDC\u7AEF versionCode \u65E0\u6548\uFF0C\u5DF2\u963B\u6B62\u81EA\u52A8\u62C9\u53D6" };
+    if (localExists) {
+      return {
+        ok: false,
+        code: "claim-required",
+        message: "\u672C\u5730\u6587\u4EF6\u65E0\u7248\u672C\u800C\u8FDC\u7AEF\u6709\u7248\u672C\uFF0C\u5DF2\u963B\u6B62\u9759\u9ED8\u8986\u76D6\uFF1B\u8BF7\u8D70\u8BA4\u9886/\u8FC1\u79FB\u6D41\u7A0B"
+      };
+    }
     return { ok: true, relation: "remote-only" };
   }
   const local = parseVersionCode(localRaw);
@@ -9434,8 +9486,15 @@ function buildDeletionPlanItem(input) {
   if (!state.remotePageId.trim()) {
     return finish2(base, "blocked-missing-remote", "\u7F3A\u5C11\u8FDC\u7AEF Page ID\uFF0C\u62D2\u7EDD\u6309\u8DEF\u5F84\u6A21\u7CCA\u5220\u9664", false);
   }
-  const baseline = state.remoteHash || state.baseHash;
-  if (baseline && input.observedRemoteHash && input.observedRemoteHash !== baseline) {
+  const baseline = (state.remoteHash || state.baseHash || "").trim();
+  const observed = (input.observedRemoteHash ?? "").trim();
+  if (!baseline) {
+    return finish2(base, "blocked-missing-hash", "\u7F3A\u5C11\u53EF\u9760\u57FA\u7EBF Hash\uFF0C\u7981\u6B62\u5220\u9664", false);
+  }
+  if (!observed) {
+    return finish2(base, "blocked-missing-hash", "\u672A\u80FD\u8BFB\u53D6\u672C\u6B21\u8FDC\u7AEF Hash\uFF0C\u7981\u6B62\u5220\u9664", false);
+  }
+  if (observed !== baseline) {
     return finish2(base, "blocked-hash-mismatch", "\u8FDC\u7AEF\u5185\u5BB9\u4E0E\u57FA\u7EBF\u4E0D\u4E00\u81F4\uFF0C\u7981\u6B62\u81EA\u52A8\u5220\u9664\uFF0C\u8BF7\u4EBA\u5DE5\u590D\u6838", false);
   }
   if (state.versionCode || input.remoteVersionCode) {
@@ -9475,6 +9534,20 @@ async function executeDeletion(input) {
       attempts
     };
   }
+  if (input.revalidate) {
+    const blocked = compareRevalidate(input.plan, input.revalidate);
+    if (blocked) {
+      return {
+        id,
+        plan: { ...input.plan, status: blocked.status, message: blocked.message, selected: false },
+        createdAt: now,
+        confirmedAt: now,
+        finishedAt: now,
+        lastError: blocked.message,
+        attempts
+      };
+    }
+  }
   try {
     await input.client.deletePage(input.plan.siteId, input.plan.remotePageId);
     const tombstone = makeTombstone(input.plan, now, input.operatorLabel, "deleted");
@@ -9501,22 +9574,49 @@ async function executeDeletion(input) {
       };
     }
     if (input.client.getPage && error instanceof WikiHttpError && (error.status >= 500 || error.status === 0)) {
-      try {
-        const stillThere = await input.client.getPage(input.plan.siteId, input.plan.remotePageId);
-        if (!stillThere) {
-          const tombstone = makeTombstone(input.plan, now, input.operatorLabel, "already-absent");
-          return {
-            id,
-            plan: { ...input.plan, status: "already-absent", message: "\u5220\u9664\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u590D\u67E5\u540E\u8FDC\u7AEF\u5DF2\u4E0D\u5B58\u5728" },
-            createdAt: now,
-            confirmedAt: now,
-            finishedAt: now,
-            tombstone,
-            attempts
-          };
-        }
-      } catch {
+      const probe = await normalizeProbe(
+        input.client.getPage(input.plan.siteId, input.plan.remotePageId)
+      );
+      if (probe.kind === "not-found") {
+        const tombstone = makeTombstone(input.plan, now, input.operatorLabel, "already-absent");
+        return {
+          id,
+          plan: { ...input.plan, status: "already-absent", message: "\u5220\u9664\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u590D\u67E5\u540E\u8FDC\u7AEF\u5DF2\u4E0D\u5B58\u5728" },
+          createdAt: now,
+          confirmedAt: now,
+          finishedAt: now,
+          tombstone,
+          attempts
+        };
       }
+      if (probe.kind === "exists") {
+        return {
+          id,
+          plan: {
+            ...input.plan,
+            status: "failed",
+            message: "\u5220\u9664\u8BF7\u6C42\u5931\u8D25\u4E14\u590D\u67E5\u786E\u8BA4\u8FDC\u7AEF\u9875\u9762\u4ECD\u5B58\u5728"
+          },
+          createdAt: now,
+          confirmedAt: now,
+          finishedAt: now,
+          lastError: error instanceof Error ? error.message : String(error),
+          attempts
+        };
+      }
+      return {
+        id,
+        plan: {
+          ...input.plan,
+          status: "outcome-unknown",
+          message: `\u5220\u9664\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF1A\u590D\u67E5\u5931\u8D25\uFF08${probe.message}\uFF09`
+        },
+        createdAt: now,
+        confirmedAt: now,
+        finishedAt: now,
+        lastError: probe.message,
+        attempts
+      };
     }
     return {
       id,
@@ -9526,6 +9626,51 @@ async function executeDeletion(input) {
       finishedAt: now,
       lastError: error instanceof Error ? error.message : String(error),
       attempts
+    };
+  }
+}
+function compareRevalidate(plan, snap) {
+  if (!snap.contentHash || !snap.contentHash.trim()) {
+    return { status: "blocked-missing-hash", message: "\u786E\u8BA4\u524D\u590D\u67E5\u672A\u80FD\u8BFB\u53D6\u8FDC\u7AEF Hash\uFF0C\u5DF2\u4E2D\u6B62\u5220\u9664" };
+  }
+  if (snap.remotePageId !== plan.remotePageId) {
+    return { status: "blocked-identity-changed", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF Page ID \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  if (snap.remotePath !== plan.remotePath) {
+    return { status: "blocked-identity-changed", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF\u8DEF\u5F84\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  if (snap.locale !== plan.locale) {
+    return { status: "blocked-identity-changed", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF Locale \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  if (snap.documentId != null && plan.documentId && snap.documentId !== plan.documentId) {
+    return { status: "blocked-identity-changed", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF documentId \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  if (snap.pageKey != null && plan.pageKey && snap.pageKey !== plan.pageKey) {
+    return { status: "blocked-identity-changed", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF pageKey \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  if (snap.versionCode != null && plan.versionCode && String(snap.versionCode).trim() !== "" && String(snap.versionCode) !== plan.versionCode) {
+    return { status: "blocked-identity-changed", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF versionCode \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  const expected = (plan.observedRemoteHash || plan.baselineRemoteHash || "").trim();
+  if (expected && snap.contentHash !== expected) {
+    return { status: "blocked-hash-mismatch", message: "\u786E\u8BA4\u524D\u8FDC\u7AEF\u6B63\u6587 Hash \u5DF2\u53D8\u5316\uFF0C\u5DF2\u4E2D\u6B62\u5220\u9664\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8" };
+  }
+  return null;
+}
+async function normalizeProbe(pending) {
+  try {
+    const value = await pending;
+    if (value == null) return { kind: "not-found" };
+    if ("kind" in value) return value;
+    return { kind: "exists", id: value.id };
+  } catch (error) {
+    if (error instanceof WikiHttpError && error.status === 404) {
+      return { kind: "not-found" };
+    }
+    return {
+      kind: "error",
+      message: error instanceof Error ? error.message : String(error),
+      status: error instanceof WikiHttpError ? error.status : void 0
     };
   }
 }
@@ -9787,31 +9932,30 @@ async function writeLocal(input, previous, action) {
       const remoteVersion = extractRemoteVersionCode(input.remoteContent);
       const documentId = meta.documentId || `path:` + item.remotePath;
       const pageKey = meta.pageKey || documentId + "/" + (localVersion || "1.0.0") + "/" + item.locale;
-      if (localVersion || remoteVersion) {
-        const gate = evaluatePullVersionGate({
-          localVersion,
-          remoteVersion,
-          scope: {
-            siteId: item.siteId,
-            documentId,
-            pageKey,
-            locale: item.locale
-          }
-        });
-        if (!gate.ok) {
-          upsertPullRecord(records, pendingPullRecord({
-            previous,
-            siteId: item.siteId,
-            remotePageId: item.remotePageId,
-            remotePath: item.remotePath,
-            locale: item.locale,
-            localPath: item.localPath,
-            status: "conflict",
-            observedRemoteHash: item.remoteHash,
-            message: gate.message
-          }));
-          return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: gate.message };
+      const gate = evaluatePullVersionGate({
+        localVersion,
+        remoteVersion,
+        localFileExists: true,
+        scope: {
+          siteId: item.siteId,
+          documentId,
+          pageKey,
+          locale: item.locale
         }
+      });
+      if (!gate.ok) {
+        upsertPullRecord(records, pendingPullRecord({
+          previous,
+          siteId: item.siteId,
+          remotePageId: item.remotePageId,
+          remotePath: item.remotePath,
+          locale: item.locale,
+          localPath: item.localPath,
+          status: "conflict",
+          observedRemoteHash: item.remoteHash,
+          message: gate.message
+        }));
+        return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: gate.message };
       }
     }
     const merged = mergePulledMarkdown({
@@ -10251,7 +10395,7 @@ function findLocalPathCollisions(states) {
 function upsertUnifiedAfterPush(input) {
   const locale = input.identity.locale || "en";
   const pageKey = pageKeyFromIdentity(input.identity);
-  const key = documentSyncKey(input.siteId, pageKey, locale);
+  const key = documentSyncKey(input.siteId, pageKey, locale, input.identity.documentId, input.identity.version);
   const previous = input.states[key];
   let baseSnapshotId = previous?.baseSnapshotId;
   if (input.baselines && input.baseContent != null) {
@@ -10291,12 +10435,12 @@ function upsertUnifiedAfterPush(input) {
 function upsertUnifiedAfterPull(input) {
   const pageKey = input.pageKey || `pull:${input.remotePageId}`;
   const documentId = input.documentId || input.remotePageId;
-  const key = documentSyncKey(input.siteId, pageKey, input.locale);
+  const key = documentSyncKey(input.siteId, pageKey, input.locale, documentId, input.versionCode);
   const previous = input.states[key];
   const existingByPath = Object.values(input.states).find(
     (item) => item.localPath.replace(/\\/g, "/").toLowerCase() === input.localPath.replace(/\\/g, "/").toLowerCase() && item.siteId === input.siteId
   );
-  const useKey = existingByPath ? documentSyncKey(existingByPath.siteId, existingByPath.pageKey, existingByPath.locale) : key;
+  const useKey = existingByPath ? documentSyncKey(existingByPath.siteId, existingByPath.pageKey, existingByPath.locale, existingByPath.documentId, existingByPath.versionCode) : key;
   const base = existingByPath || previous;
   let baseSnapshotId = base?.baseSnapshotId;
   if (input.baselines && input.baseContent != null) {
@@ -11164,6 +11308,7 @@ function listFailedTasks(rows) {
 
 // src/plugin/deletion-commands.ts
 init_wiki_client();
+init_http_client();
 var import_obsidian10 = require("obsidian");
 
 // src/sync/remote-hash.ts
@@ -11349,8 +11494,18 @@ async function openDeletionPreviewForPath(plugin, localPath) {
   }
   const meta = migrateLegacyFrontmatter(fm);
   const pageKey = meta.pageKey || `${meta.documentId || file.path}/${meta.versionCode || meta.version || "1"}/${meta.locale || plugin.settings.locale}`;
-  const key = documentSyncKey(siteId, pageKey, meta.locale || plugin.settings.locale || "en");
+  const documentId = meta.documentId || "";
+  const versionCode = normalizeVersionCode(meta.versionCode) || normalizeVersionCode(meta.version) || meta.versionCode || meta.version;
+  const locale = meta.locale || plugin.settings.locale || "en";
+  const key = documentSyncKey(siteId, pageKey, locale, documentId, versionCode);
   let state = plugin.documentSyncStates?.[key];
+  if (!state && plugin.documentSyncStates) {
+    const needle = localPath.replace(/\\/g, "/").toLowerCase();
+    const found = Object.values(plugin.documentSyncStates).find(
+      (item) => item.localPath.replace(/\\/g, "/").toLowerCase() === needle && item.siteId === siteId
+    );
+    if (found) state = found;
+  }
   const push = plugin.records[localPath];
   if (!state && push) {
     state = {
@@ -11400,15 +11555,50 @@ async function openDeletionPreviewForPath(plugin, localPath) {
   });
   const modal = new DeletionPreviewModal(plugin.app, plan, async () => {
     if (plan.status !== "pending-confirm") return null;
+    let revalidate;
+    try {
+      const page = await client.getPage(plan.siteId, plan.remotePageId, {
+        locale: plan.locale,
+        path: plan.remotePath
+      });
+      const snap = remoteSnapshotFromPage(page);
+      const contentHash = snap ? await hashRemoteSnapshot(snap) : "";
+      revalidate = {
+        remotePageId: page.id,
+        remotePath: page.path || plan.remotePath,
+        locale: page.locale || plan.locale,
+        documentId: plan.documentId,
+        pageKey: plan.pageKey,
+        versionCode: extractRemoteVersionCode(page.content),
+        contentHash
+      };
+    } catch (error) {
+      if (error instanceof WikiHttpError && error.status === 404) {
+        new import_obsidian10.Notice("\u786E\u8BA4\u524D\u590D\u67E5\uFF1A\u8FDC\u7AEF\u9875\u9762\u5DF2\u4E0D\u5B58\u5728");
+      } else {
+        new import_obsidian10.Notice(`\u786E\u8BA4\u524D\u590D\u67E5\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      }
+    }
     const record = await executeDeletion({
       plan,
+      revalidate,
       client: {
         deletePage: (sid, pid) => client.deletePage(sid, pid),
+        // P1-05: only map explicit 404 to not-found; other errors stay errors.
         getPage: async (sid, pid) => {
           try {
-            return await client.getPage(sid, pid);
-          } catch {
-            return null;
+            const page = await client.getPage(sid, pid);
+            return { kind: "exists", id: page.id, path: page.path, locale: page.locale, content: page.content };
+          } catch (error) {
+            if (error instanceof WikiHttpError && error.status === 404) {
+              return { kind: "not-found" };
+            }
+            return {
+              kind: "error",
+              message: error instanceof Error ? error.message : String(error),
+              status: error instanceof WikiHttpError ? error.status : void 0
+            };
           }
         }
       },
@@ -11421,8 +11611,14 @@ async function openDeletionPreviewForPath(plugin, localPath) {
       plugin.deletionTombstones[tombstoneKey(record.tombstone.siteId, record.tombstone.remotePageId)] = record.tombstone;
     }
     if (plugin.documentSyncStates && state) {
-      const syncKey = documentSyncKey(state.siteId, state.pageKey, state.locale);
-      const current = plugin.documentSyncStates[syncKey];
+      const syncKey = documentSyncKey(
+        state.siteId,
+        state.pageKey,
+        state.locale,
+        state.documentId,
+        state.versionCode
+      );
+      const current = plugin.documentSyncStates[syncKey] || state;
       if (current) {
         current.publishState = "drop";
         if (record.plan.status === "deleted" || record.plan.status === "already-absent") {
@@ -11431,6 +11627,7 @@ async function openDeletionPreviewForPath(plugin, localPath) {
         current.lastError = record.lastError;
         current.lastSyncedAt = Date.now();
         current.lastDirection = "none";
+        plugin.documentSyncStates[syncKey] = current;
       }
     }
     await plugin.persist();
@@ -13970,20 +14167,96 @@ async function applyConfirmedMerge(ctx) {
   });
   if (!check.ok) throw new Error(check.reason);
   const markdown = ctx.finalMarkdown.replace(/\r\n/g, "\n");
-  await ctx.writeLocal(markdown);
-  const html2 = await marked.parse(markdown);
-  await ctx.client.updatePage(ctx.session.siteId, ctx.session.remotePageId, {
-    path: ctx.session.remotePath,
-    title: ctx.title || ctx.session.localPath.split("/").pop()?.replace(/\.md$/i, "") || ctx.session.remotePath,
-    editor: "markdown",
-    content: markdown,
-    render: typeof html2 === "string" ? html2 : String(html2),
-    description: ctx.description,
-    locale: ctx.session.locale,
-    publishState: ctx.publishState ?? "published"
-  });
-  const localHash = await hashPullLocal(markdown);
-  const remoteHash = localHash;
+  const expectedHash = await hashPullLocal(markdown);
+  const preMergeLocalMarkdown = await ctx.readLocal();
+  const now = Date.now();
+  const journal = {
+    sessionId: ctx.session.siteId + "::" + ctx.session.remotePageId + "::" + ctx.session.localPath,
+    siteId: ctx.session.siteId,
+    localPath: ctx.session.localPath,
+    remotePageId: ctx.session.remotePageId,
+    phase: "revalidated",
+    preMergeLocalMarkdown,
+    expectedMarkdown: markdown,
+    expectedHash,
+    createdAt: now,
+    updatedAt: now
+  };
+  emit(ctx, journal);
+  try {
+    await ctx.writeLocal(markdown);
+    journal.phase = "local-written";
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+  } catch (error) {
+    journal.phase = "partial-apply";
+    journal.error = error instanceof Error ? error.message : String(error);
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+    markPartial(ctx, journal.error);
+    throw error;
+  }
+  try {
+    const html2 = await marked.parse(markdown);
+    await ctx.client.updatePage(ctx.session.siteId, ctx.session.remotePageId, {
+      path: ctx.session.remotePath,
+      title: ctx.title || ctx.session.localPath.split("/").pop()?.replace(/\.md$/i, "") || ctx.session.remotePath,
+      editor: "markdown",
+      content: markdown,
+      render: typeof html2 === "string" ? html2 : String(html2),
+      description: ctx.description,
+      locale: ctx.session.locale,
+      publishState: ctx.publishState ?? "published"
+    });
+    journal.phase = "remote-written";
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+  } catch (error) {
+    let restored = false;
+    try {
+      await ctx.writeLocal(preMergeLocalMarkdown);
+      restored = true;
+      journal.phase = "rolled-back-local";
+    } catch (rollbackError) {
+      journal.phase = "partial-apply";
+      journal.error = "\u8FDC\u7AEF\u5199\u5165\u5931\u8D25\u4E14\u672C\u5730\u56DE\u6EDA\u5931\u8D25\uFF1A" + (error instanceof Error ? error.message : String(error)) + " / " + (rollbackError instanceof Error ? rollbackError.message : String(rollbackError));
+    }
+    if (restored) {
+      journal.error = error instanceof Error ? error.message : String(error);
+    }
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+    markPartial(ctx, journal.error || "merge-partial-apply");
+    throw new Error(
+      restored ? "\u5408\u5E76\u8FDC\u7AEF\u5199\u5165\u5931\u8D25\uFF0C\u5DF2\u56DE\u6EDA\u672C\u5730\u5185\u5BB9\uFF1A" + journal.error : journal.error || "\u5408\u5E76\u90E8\u5206\u5B8C\u6210"
+    );
+  }
+  let actualRemoteHash;
+  try {
+    const remote = await ctx.fetchRemote();
+    actualRemoteHash = await hashPullLocal((remote.content || "").replace(/\r\n/g, "\n"));
+    journal.actualRemoteHash = actualRemoteHash;
+    journal.phase = "remote-verified";
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+  } catch (error) {
+    journal.phase = "partial-apply";
+    journal.error = "\u8FDC\u7AEF\u5DF2\u5199\u5165\u4F46\u56DE\u8BFB\u5931\u8D25\uFF1A" + (error instanceof Error ? error.message : String(error));
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+    markPartial(ctx, journal.error);
+    throw new Error(journal.error);
+  }
+  if (actualRemoteHash !== expectedHash) {
+    journal.phase = "partial-apply";
+    journal.error = "\u8FDC\u7AEF\u5B9E\u9645\u4FDD\u5B58\u5185\u5BB9\u4E0E\u5408\u5E76\u7ED3\u679C\u4E0D\u4E00\u81F4\uFF0C\u672A\u66F4\u65B0 Base";
+    journal.updatedAt = Date.now();
+    emit(ctx, journal);
+    markPartial(ctx, journal.error);
+    throw new Error(journal.error);
+  }
+  const localHash = expectedHash;
+  const remoteHash = actualRemoteHash;
   const snap = ctx.baselines.putSuccess({
     siteId: ctx.session.siteId,
     documentId: ctx.session.documentId,
@@ -13994,7 +14267,13 @@ async function applyConfirmedMerge(ctx) {
     content: markdown
   });
   if (ctx.session.baseSnapshotId) ctx.baselines.unfreeze(ctx.session.baseSnapshotId);
-  const key = documentSyncKey(ctx.session.siteId, ctx.session.pageKey, ctx.session.locale);
+  const key = documentSyncKey(
+    ctx.session.siteId,
+    ctx.session.pageKey,
+    ctx.session.locale,
+    ctx.session.documentId,
+    ctx.session.versionCode
+  );
   ctx.states[key] = {
     siteId: ctx.session.siteId,
     documentId: ctx.session.documentId,
@@ -14012,7 +14291,45 @@ async function applyConfirmedMerge(ctx) {
     lastDirection: "merge",
     conflictStatus: "none"
   };
-  return { localHash, remoteHash };
+  journal.phase = "committed";
+  journal.updatedAt = Date.now();
+  emit(ctx, journal);
+  return { localHash, remoteHash, journal };
+}
+function emit(ctx, journal) {
+  ctx.onJournal?.(journal);
+}
+function markPartial(ctx, message) {
+  const key = documentSyncKey(
+    ctx.session.siteId,
+    ctx.session.pageKey,
+    ctx.session.locale,
+    ctx.session.documentId,
+    ctx.session.versionCode
+  );
+  const current = ctx.states[key];
+  if (current) {
+    current.conflictStatus = "resolved-pending-write";
+    current.lastError = message;
+    current.lastDirection = "merge";
+    current.lastSyncedAt = Date.now();
+  } else {
+    ctx.states[key] = {
+      siteId: ctx.session.siteId,
+      documentId: ctx.session.documentId,
+      versionCode: ctx.session.versionCode,
+      locale: ctx.session.locale,
+      pageKey: ctx.session.pageKey,
+      localPath: ctx.session.localPath,
+      remotePath: ctx.session.remotePath,
+      remotePageId: ctx.session.remotePageId,
+      baseHash: ctx.session.baseHash || "",
+      lastSyncedAt: Date.now(),
+      lastDirection: "merge",
+      conflictStatus: "resolved-pending-write",
+      lastError: message
+    };
+  }
 }
 
 // src/ui/merge-conflict-modal.ts
@@ -18980,14 +19297,14 @@ var MemoryBaselineStore = class {
   get(id) {
     return this.snapshots.get(id);
   }
-  listForPage(siteId, pageKey, locale) {
-    return [...this.snapshots.values()].filter((item) => item.siteId === siteId && item.pageKey === pageKey && item.locale === locale).sort((a, b) => b.createdAt - a.createdAt).map(metaOnly);
+  listForPage(siteId, pageKey, locale, documentId, versionCode) {
+    return [...this.snapshots.values()].filter((item) => sameBaselineIdentity(item, siteId, pageKey, locale, documentId, versionCode)).sort((a, b) => b.createdAt - a.createdAt).map(metaOnly);
   }
   /**
    * Persist a successful sync baseline. Never call on failed/partial syncs.
    */
   putSuccess(input) {
-    const id = `${input.siteId}::${input.pageKey}::${input.locale}::${input.contentHash}::${input.at ?? Date.now()}`;
+    const id = `${input.siteId}::${input.documentId}::${input.versionCode ?? ""}::${input.pageKey}::${input.locale}::${input.contentHash}::${input.at ?? Date.now()}`;
     const snapshot = {
       id,
       siteId: input.siteId,
@@ -19001,7 +19318,7 @@ var MemoryBaselineStore = class {
       frozen: false
     };
     this.snapshots.set(id, snapshot);
-    this.prune(input.siteId, input.pageKey, input.locale);
+    this.prune(input.siteId, input.pageKey, input.locale, input.documentId, input.versionCode);
     return snapshot;
   }
   /** Freeze the active base while a conflict is open. */
@@ -19027,8 +19344,8 @@ var MemoryBaselineStore = class {
       }
     }
   }
-  prune(siteId, pageKey, locale) {
-    const items = [...this.snapshots.values()].filter((item) => item.siteId === siteId && item.pageKey === pageKey && item.locale === locale).sort((a, b) => b.createdAt - a.createdAt);
+  prune(siteId, pageKey, locale, documentId, versionCode) {
+    const items = [...this.snapshots.values()].filter((item) => sameBaselineIdentity(item, siteId, pageKey, locale, documentId, versionCode)).sort((a, b) => b.createdAt - a.createdAt);
     let kept = 0;
     for (const item of items) {
       if (item.frozen) continue;
@@ -19037,6 +19354,12 @@ var MemoryBaselineStore = class {
     }
   }
 };
+function sameBaselineIdentity(item, siteId, pageKey, locale, documentId, versionCode) {
+  if (item.siteId !== siteId || item.pageKey !== pageKey || item.locale !== locale) return false;
+  if (documentId != null && documentId !== "" && item.documentId !== documentId) return false;
+  if (versionCode != null && versionCode !== "" && (item.versionCode ?? "") !== versionCode) return false;
+  return true;
+}
 function metaOnly(snap) {
   const { content: _content, ...meta } = snap;
   return meta;
@@ -19206,7 +19529,16 @@ var WikiSyncPlugin = class extends import_obsidian20.Plugin {
     this.assets = migrated.data.assets;
     this.syncHistory = migrated.data.syncHistory;
     this.pullRecords = migrated.data.pullRecords ?? {};
-    this.documentSyncStates = migrated.data.documentSyncStates ?? migrateToDocumentSyncStates({ pageRecords: this.records, pullRecords: this.pullRecords });
+    const rawUnified = migrated.data.documentSyncStates ?? migrateToDocumentSyncStates({ pageRecords: this.records, pullRecords: this.pullRecords });
+    const keyMigration = migrateDocumentSyncKeyMap(rawUnified);
+    this.documentSyncStates = keyMigration.states;
+    if (keyMigration.conflicts.length > 0) {
+      console.warn(
+        "Wiki Sync: documentSyncStates key migration conflicts",
+        keyMigration.conflicts.length,
+        keyMigration.conflicts.slice(0, 5)
+      );
+    }
     this.baselineStore.load(migrated.data.baselineSnapshots);
     this.deletionRecords = migrated.data.deletionRecords ?? {};
     this.deletionTombstones = migrated.data.deletionTombstones ?? {};
@@ -19225,7 +19557,7 @@ var WikiSyncPlugin = class extends import_obsidian20.Plugin {
       return;
     }
     this.settings = settings;
-    if (stripLegacy || migrated.changed || this.bindExistingRecordsToSite()) await this.persist();
+    if (stripLegacy || migrated.changed || keyMigration.migrated > 0 || keyMigration.conflicts.length > 0 || this.bindExistingRecordsToSite()) await this.persist();
   }
   /** Save a token into SecretStorage and keep it out of data.json. */
   async setApiToken(value) {

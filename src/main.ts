@@ -22,7 +22,7 @@ import { buildDiagnosticExport, renderDiagnosticMarkdown } from "./plugin/diagno
 import type { WikiSyncHost } from "./plugin/host";
 import { MemoryBaselineStore } from "./sync/baseline";
 import type { DocumentSyncState } from "./sync/state";
-import { migrateToDocumentSyncStates } from "./sync/state";
+import { migrateDocumentSyncKeyMap, migrateToDocumentSyncStates } from "./sync/state";
 import * as deletionCommands from "./plugin/deletion-commands";
 import * as mergeCommands from "./plugin/merge-commands";
 
@@ -190,7 +190,18 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     this.assets = migrated.data.assets;
     this.syncHistory = migrated.data.syncHistory;
     this.pullRecords = migrated.data.pullRecords ?? {};
-    this.documentSyncStates = migrated.data.documentSyncStates ?? migrateToDocumentSyncStates({ pageRecords: this.records, pullRecords: this.pullRecords });
+    const rawUnified =
+      migrated.data.documentSyncStates ??
+      migrateToDocumentSyncStates({ pageRecords: this.records, pullRecords: this.pullRecords });
+    const keyMigration = migrateDocumentSyncKeyMap(rawUnified);
+    this.documentSyncStates = keyMigration.states;
+    if (keyMigration.conflicts.length > 0) {
+      console.warn(
+        "Wiki Sync: documentSyncStates key migration conflicts",
+        keyMigration.conflicts.length,
+        keyMigration.conflicts.slice(0, 5),
+      );
+    }
     this.baselineStore.load(migrated.data.baselineSnapshots as any);
     this.deletionRecords = migrated.data.deletionRecords ?? {};
     this.deletionTombstones = migrated.data.deletionTombstones ?? {};
@@ -209,7 +220,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       return;
     }
     this.settings = settings;
-    if (stripLegacy || migrated.changed || this.bindExistingRecordsToSite()) await this.persist();
+    if (stripLegacy || migrated.changed || keyMigration.migrated > 0 || keyMigration.conflicts.length > 0 || this.bindExistingRecordsToSite()) await this.persist();
   }
 
   /** Save a token into SecretStorage and keep it out of data.json. */

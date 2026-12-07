@@ -14,4 +14,10 @@ export {
   revalidateMergeSession,
   type MergeSessionSnapshot,
 } from "./session";
-export { applyConfirmedMerge, type ApplyMergeContext } from "./apply-merge";
+export {
+  applyConfirmedMerge,
+  type ApplyMergeContext,
+  type ApplyMergeResult,
+  type MergeApplyJournal,
+  type MergeApplyPhase,
+} from "./apply-merge";

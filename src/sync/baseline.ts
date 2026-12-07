@@ -37,9 +37,15 @@ export class MemoryBaselineStore {
     return this.snapshots.get(id);
   }
 
-  listForPage(siteId: string, pageKey: string, locale: string): BaselineSnapshotMeta[] {
+  listForPage(
+    siteId: string,
+    pageKey: string,
+    locale: string,
+    documentId?: string,
+    versionCode?: string,
+  ): BaselineSnapshotMeta[] {
     return [...this.snapshots.values()]
-      .filter((item) => item.siteId === siteId && item.pageKey === pageKey && item.locale === locale)
+      .filter((item) => sameBaselineIdentity(item, siteId, pageKey, locale, documentId, versionCode))
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(metaOnly);
   }
@@ -57,7 +63,7 @@ export class MemoryBaselineStore {
     content: string;
     at?: number;
   }): BaselineSnapshot {
-    const id = `${input.siteId}::${input.pageKey}::${input.locale}::${input.contentHash}::${input.at ?? Date.now()}`;
+    const id = `${input.siteId}::${input.documentId}::${input.versionCode ?? ""}::${input.pageKey}::${input.locale}::${input.contentHash}::${input.at ?? Date.now()}`;
     const snapshot: BaselineSnapshot = {
       id,
       siteId: input.siteId,
@@ -71,7 +77,7 @@ export class MemoryBaselineStore {
       frozen: false,
     };
     this.snapshots.set(id, snapshot);
-    this.prune(input.siteId, input.pageKey, input.locale);
+    this.prune(input.siteId, input.pageKey, input.locale, input.documentId, input.versionCode);
     return snapshot;
   }
 
@@ -102,9 +108,15 @@ export class MemoryBaselineStore {
     }
   }
 
-  private prune(siteId: string, pageKey: string, locale: string): void {
+  private prune(
+    siteId: string,
+    pageKey: string,
+    locale: string,
+    documentId?: string,
+    versionCode?: string,
+  ): void {
     const items = [...this.snapshots.values()]
-      .filter((item) => item.siteId === siteId && item.pageKey === pageKey && item.locale === locale)
+      .filter((item) => sameBaselineIdentity(item, siteId, pageKey, locale, documentId, versionCode))
       .sort((a, b) => b.createdAt - a.createdAt);
     let kept = 0;
     for (const item of items) {
@@ -113,6 +125,20 @@ export class MemoryBaselineStore {
       if (kept > this.retainPerPage) this.snapshots.delete(item.id);
     }
   }
+}
+
+function sameBaselineIdentity(
+  item: BaselineSnapshotMeta,
+  siteId: string,
+  pageKey: string,
+  locale: string,
+  documentId?: string,
+  versionCode?: string,
+): boolean {
+  if (item.siteId !== siteId || item.pageKey !== pageKey || item.locale !== locale) return false;
+  if (documentId != null && documentId !== "" && item.documentId !== documentId) return false;
+  if (versionCode != null && versionCode !== "" && (item.versionCode ?? "") !== versionCode) return false;
+  return true;
 }
 
 function metaOnly(snap: BaselineSnapshot): BaselineSnapshotMeta {

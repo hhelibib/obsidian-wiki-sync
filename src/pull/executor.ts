@@ -211,31 +211,31 @@ async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | un
       const remoteVersion = extractRemoteVersionCode(input.remoteContent);
       const documentId = meta.documentId || (`path:` + item.remotePath);
       const pageKey = meta.pageKey || (documentId + "/" + (localVersion || "1.0.0") + "/" + item.locale);
-      if (localVersion || remoteVersion) {
-        const gate = evaluatePullVersionGate({
-          localVersion,
-          remoteVersion,
-          scope: {
-            siteId: item.siteId,
-            documentId,
-            pageKey,
-            locale: item.locale,
-          },
-        });
-        if (!gate.ok) {
-          upsertPullRecord(records, pendingPullRecord({
-            previous,
-            siteId: item.siteId,
-            remotePageId: item.remotePageId,
-            remotePath: item.remotePath,
-            locale: item.locale,
-            localPath: item.localPath,
-            status: "conflict",
-            observedRemoteHash: item.remoteHash,
-            message: gate.message,
-          }));
-          return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: gate.message };
-        }
+      // P1-03: always evaluate the gate for existing local files (including missing versions).
+      const gate = evaluatePullVersionGate({
+        localVersion,
+        remoteVersion,
+        localFileExists: true,
+        scope: {
+          siteId: item.siteId,
+          documentId,
+          pageKey,
+          locale: item.locale,
+        },
+      });
+      if (!gate.ok) {
+        upsertPullRecord(records, pendingPullRecord({
+          previous,
+          siteId: item.siteId,
+          remotePageId: item.remotePageId,
+          remotePath: item.remotePath,
+          locale: item.locale,
+          localPath: item.localPath,
+          status: "conflict",
+          observedRemoteHash: item.remoteHash,
+          message: gate.message,
+        }));
+        return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: gate.message };
       }
     }
     const merged = mergePulledMarkdown({

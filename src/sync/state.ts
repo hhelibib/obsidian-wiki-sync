@@ -38,8 +38,81 @@ export interface DocumentSyncState {
   migratedFrom?: "page-record" | "pull-record" | "both";
 }
 
-export function documentSyncKey(siteId: string, pageKey: string, locale: string): string {
-  return `${siteId}::${pageKey}::${locale}`;
+/**
+ * Unified sync primary key (P1-07).
+ * Includes documentId + versionCode so multi-version pages with the same pageKey do not collide.
+ * Legacy 3-part keys (`siteId::pageKey::locale`) are still recognized by {@link migrateDocumentSyncKeyMap}.
+ */
+export function documentSyncKey(
+  siteId: string,
+  pageKey: string,
+  locale: string,
+  documentId?: string,
+  versionCode?: string,
+): string {
+  const doc = (documentId ?? "").trim();
+  const ver = (versionCode ?? "").trim();
+  return `${siteId}::${doc}::${ver}::${pageKey}::${locale}`;
+}
+
+/** True when the key uses the pre-0.8.1 3-segment shape. */
+export function isLegacyDocumentSyncKey(key: string): boolean {
+  // New keys always have at least 4 "::" separators (5 segments).
+  // Legacy: siteId::pageKey::locale → 2 separators, but pageKey itself may contain "/".
+  // Detect by counting empty documentId/version slots is unreliable; use segment count with care:
+  // We treat keys that do NOT match `*::*::*::*::*` with possibly-empty doc/ver as legacy when
+  // they have fewer than 5 segments after split on "::".
+  return key.split("::").length < 5;
+}
+
+export interface DocumentSyncKeyMigrationReport {
+  migrated: number;
+  conflicts: Array<{ legacyKey: string; newKey: string; keptKey: string }>;
+  states: Record<string, DocumentSyncState>;
+}
+
+/**
+ * Remap a persisted state map onto the full identity key.
+ * On collision of two different records onto one new key, keep both under artificial
+ * conflict markers and report — never silent last-writer-wins.
+ */
+export function migrateDocumentSyncKeyMap(
+  states: Record<string, DocumentSyncState>,
+): DocumentSyncKeyMigrationReport {
+  const out: Record<string, DocumentSyncState> = {};
+  const conflicts: DocumentSyncKeyMigrationReport["conflicts"] = [];
+  let migrated = 0;
+
+  for (const [oldKey, state] of Object.entries(states)) {
+    const newKey = documentSyncKey(
+      state.siteId,
+      state.pageKey,
+      state.locale,
+      state.documentId,
+      state.versionCode,
+    );
+    if (oldKey !== newKey) migrated += 1;
+    if (!out[newKey]) {
+      out[newKey] = state;
+      continue;
+    }
+    // Conflict: two records map to the same full identity key.
+    const keptKey = newKey;
+    const loserKey = `${newKey}::conflict:${oldKey}`;
+    out[loserKey] = {
+      ...state,
+      conflictStatus: "needs-merge",
+      lastError: state.lastError || `sync-key-migration-conflict:${oldKey}`,
+    };
+    out[keptKey] = {
+      ...out[keptKey],
+      conflictStatus: "needs-merge",
+      lastError: out[keptKey].lastError || `sync-key-migration-conflict:${oldKey}`,
+    };
+    conflicts.push({ legacyKey: oldKey, newKey, keptKey });
+  }
+
+  return { migrated, conflicts, states: out };
 }
 
 export function pageKeyFromIdentity(identity: DocumentIdentity): string {
@@ -81,7 +154,7 @@ export function migrateToDocumentSyncStates(input: {
       lastError: record.lastError,
       migratedFrom: "page-record",
     };
-    const key = documentSyncKey(siteId, pageKey, locale);
+    const key = documentSyncKey(siteId, pageKey, locale, record.identity.documentId, record.identity.version);
     out[key] = state;
     byLocal.set(normalizePath(record.localPath), state);
   }
@@ -129,7 +202,7 @@ export function migrateToDocumentSyncStates(input: {
       lastError: record.lastError,
       migratedFrom: "pull-record",
     };
-    out[documentSyncKey(siteId, pageKey, locale)] = state;
+    out[documentSyncKey(siteId, pageKey, locale, record.remotePageId, undefined)] = state;
     byLocal.set(localKey, state);
   }
 

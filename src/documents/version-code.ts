@@ -91,7 +91,15 @@ export type VersionGateDecision =
   | { ok: true; relation: "equal" | "local-newer" | "remote-newer" | "local-only" | "remote-only" }
   | {
       ok: false;
-      code: "invalid-local" | "invalid-remote" | "missing-remote" | "downgrade-blocked" | "silent-upgrade-blocked" | "scope-mismatch";
+      code:
+        | "invalid-local"
+        | "invalid-remote"
+        | "missing-remote"
+        | "missing-local"
+        | "claim-required"
+        | "downgrade-blocked"
+        | "silent-upgrade-blocked"
+        | "scope-mismatch";
       message: string;
     };
 
@@ -159,6 +167,11 @@ export function evaluatePullVersionGate(input: {
   remoteVersion: string | null | undefined;
   scope: VersionGateScope;
   remoteScope?: VersionGateScope;
+  /**
+   * When true, the local target file already exists. Missing/invalid local version
+   * must block automatic overwrite (P1-03). Create-local paths pass false/omit.
+   */
+  localFileExists?: boolean;
 }): VersionGateDecision {
   if (input.remoteScope) {
     const mismatch = assertSameVersionScope(input.scope, input.remoteScope);
@@ -166,12 +179,32 @@ export function evaluatePullVersionGate(input: {
   }
   const localRaw = input.localVersion?.trim();
   const remoteRaw = input.remoteVersion?.trim();
-  if (!localRaw && !remoteRaw) return { ok: true, relation: "equal" };
+  const localExists = input.localFileExists === true;
+
+  if (!localRaw && !remoteRaw) {
+    if (localExists) {
+      return {
+        ok: false,
+        code: "missing-local",
+        message: "本地文件缺少 versionCode 且远端也无版本，已阻止自动覆盖；请先认领或迁移",
+      };
+    }
+    return { ok: true, relation: "equal" };
+  }
+
   if (!localRaw && remoteRaw) {
     const remote = parseVersionCode(remoteRaw);
     if (!remote) return { ok: false, code: "invalid-remote", message: "远端 versionCode 无效，已阻止自动拉取" };
+    if (localExists) {
+      return {
+        ok: false,
+        code: "claim-required",
+        message: "本地文件无版本而远端有版本，已阻止静默覆盖；请走认领/迁移流程",
+      };
+    }
     return { ok: true, relation: "remote-only" };
   }
+
   const local = parseVersionCode(localRaw);
   if (!local) return { ok: false, code: "invalid-local", message: "本地 versionCode 无效，已阻止自动拉取" };
   if (!remoteRaw) {

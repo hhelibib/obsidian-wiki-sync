@@ -37,6 +37,23 @@ describe("deletion plan and execute", () => {
     ).toBe("blocked-hash-mismatch");
   });
 
+  it("blocks when baseline or observed hash is missing (P1-04)", () => {
+    expect(
+      buildDeletionPlanItem({
+        state: state({ remoteHash: undefined, baseHash: "" }),
+        claimed: true,
+        observedRemoteHash: "remote-base",
+      }).status,
+    ).toBe("blocked-missing-hash");
+    expect(
+      buildDeletionPlanItem({
+        state: state(),
+        claimed: true,
+        observedRemoteHash: null,
+      }).status,
+    ).toBe("blocked-missing-hash");
+  });
+
   it("blocks deleting when remote version is higher", () => {
     const plan = buildDeletionPlanItem({
       state: state({ versionCode: "2.2.0" }),
@@ -80,6 +97,105 @@ describe("deletion plan and execute", () => {
       now: 200,
     });
     expect(absent.plan.status).toBe("already-absent");
+  });
+
+  it("revalidates identity and hash before DELETE (P1-04)", async () => {
+    const plan = buildDeletionPlanItem({
+      state: state(),
+      claimed: true,
+      observedRemoteHash: "remote-base",
+      remoteVersionCode: "2.3.0",
+    });
+    let deleted = false;
+    const blocked = await executeDeletion({
+      plan,
+      revalidate: {
+        remotePageId: "page-1",
+        remotePath: "docs/install",
+        locale: "zh-CN",
+        contentHash: "changed-after-preview",
+      },
+      client: {
+        async deletePage() {
+          deleted = true;
+        },
+      },
+      now: 300,
+    });
+    expect(blocked.plan.status).toBe("blocked-hash-mismatch");
+    expect(deleted).toBe(false);
+
+    const pathChanged = await executeDeletion({
+      plan,
+      revalidate: {
+        remotePageId: "page-1",
+        remotePath: "docs/other",
+        locale: "zh-CN",
+        contentHash: "remote-base",
+      },
+      client: {
+        async deletePage() {
+          deleted = true;
+        },
+      },
+      now: 301,
+    });
+    expect(pathChanged.plan.status).toBe("blocked-identity-changed");
+    expect(deleted).toBe(false);
+  });
+
+  it("does not tombstone when DELETE 5xx and GET is non-404 (P1-05)", async () => {
+    const plan = buildDeletionPlanItem({
+      state: state(),
+      claimed: true,
+      observedRemoteHash: "remote-base",
+      remoteVersionCode: "2.3.0",
+    });
+
+    const stillThere = await executeDeletion({
+      plan,
+      client: {
+        async deletePage() {
+          throw new WikiHttpError(503, "unavailable");
+        },
+        async getPage() {
+          return { kind: "exists" as const, id: "page-1" };
+        },
+      },
+      now: 400,
+    });
+    expect(stillThere.plan.status).toBe("failed");
+    expect(stillThere.tombstone).toBeUndefined();
+
+    const unknown = await executeDeletion({
+      plan,
+      client: {
+        async deletePage() {
+          throw new WikiHttpError(500, "boom");
+        },
+        async getPage() {
+          return { kind: "error" as const, message: "forbidden", status: 403 };
+        },
+      },
+      now: 401,
+    });
+    expect(unknown.plan.status).toBe("outcome-unknown");
+    expect(unknown.tombstone).toBeUndefined();
+
+    const gone = await executeDeletion({
+      plan,
+      client: {
+        async deletePage() {
+          throw new WikiHttpError(500, "boom");
+        },
+        async getPage() {
+          return { kind: "not-found" as const };
+        },
+      },
+      now: 402,
+    });
+    expect(gone.plan.status).toBe("already-absent");
+    expect(gone.tombstone?.result).toBe("already-absent");
   });
 
   it("embeds and extracts remote version metadata", () => {

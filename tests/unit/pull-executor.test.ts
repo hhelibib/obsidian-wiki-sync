@@ -147,7 +147,7 @@ describe("pull markdown and executor", () => {
     });
     // yaml may or may not parse ": : :" as error; if it parses, that's ok, otherwise we block.
     if (result.action === "error") {
-      expect(result.message).toMatch(/Frontmatter|解析/);
+      expect(result.message).toMatch(/Frontmatter|解析|versionCode|认领|迁移/);
       expect(await vault.read("Wiki/broken.md")).toMatch(/: : :/);
     }
   });

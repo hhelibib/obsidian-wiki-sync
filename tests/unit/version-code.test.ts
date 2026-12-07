@@ -50,4 +50,39 @@ describe("versionCode SemVer", () => {
       evaluatePullVersionGate({ localVersion: "2.3.0", remoteVersion: "2.3.0", scope }),
     ).toMatchObject({ ok: true, relation: "equal" });
   });
+
+  it("blocks missing local version on existing files (P1-03)", () => {
+    expect(
+      evaluatePullVersionGate({
+        localVersion: null,
+        remoteVersion: null,
+        scope,
+        localFileExists: true,
+      }),
+    ).toMatchObject({ ok: false, code: "missing-local" });
+    expect(
+      evaluatePullVersionGate({
+        localVersion: null,
+        remoteVersion: "2.3.0",
+        scope,
+        localFileExists: true,
+      }),
+    ).toMatchObject({ ok: false, code: "claim-required" });
+    expect(
+      evaluatePullVersionGate({
+        localVersion: null,
+        remoteVersion: "2.3.0",
+        scope,
+        localFileExists: false,
+      }),
+    ).toMatchObject({ ok: true, relation: "remote-only" });
+    expect(
+      evaluatePullVersionGate({
+        localVersion: null,
+        remoteVersion: null,
+        scope,
+        localFileExists: false,
+      }),
+    ).toMatchObject({ ok: true, relation: "equal" });
+  });
 });

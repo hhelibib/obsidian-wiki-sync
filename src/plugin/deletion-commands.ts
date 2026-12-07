@@ -1,6 +1,8 @@
 import { WikiJsClient } from "../api/wiki-client";
+import { WikiHttpError } from "../api/http-client";
 import { Notice, TFile } from "obsidian";
 import { buildDeletionPlanItem, executeDeletion, extractRemoteVersionCode, tombstoneKey } from "../deletion";
+import type { DeletionPageProbe } from "../deletion/types";
 import { hashRemoteSnapshot, remoteSnapshotFromPage } from "../sync/remote-hash";
 import { documentSyncKey } from "../sync/state";
 import { DeletionPreviewModal } from "../ui/deletion-preview-modal";
@@ -46,8 +48,19 @@ export async function openDeletionPreviewForPath(plugin: WikiSyncPlugin, localPa
   const pageKey =
     meta.pageKey ||
     `${meta.documentId || file.path}/${meta.versionCode || meta.version || "1"}/${meta.locale || plugin.settings.locale}`;
-  const key = documentSyncKey(siteId, pageKey, meta.locale || plugin.settings.locale || "en");
+  const documentId = meta.documentId || "";
+  const versionCode = normalizeVersionCode(meta.versionCode) || normalizeVersionCode(meta.version) || meta.versionCode || meta.version;
+  const locale = meta.locale || plugin.settings.locale || "en";
+  const key = documentSyncKey(siteId, pageKey, locale, documentId, versionCode);
   let state = plugin.documentSyncStates?.[key];
+  // Fallback: scan by localPath when key shape migrated.
+  if (!state && plugin.documentSyncStates) {
+    const needle = localPath.replace(/\\/g, "/").toLowerCase();
+    const found = Object.values(plugin.documentSyncStates).find(
+      (item) => item.localPath.replace(/\\/g, "/").toLowerCase() === needle && item.siteId === siteId,
+    );
+    if (found) state = found;
+  }
   const push = plugin.records[localPath];
   if (!state && push) {
     state = {
@@ -100,15 +113,63 @@ export async function openDeletionPreviewForPath(plugin: WikiSyncPlugin, localPa
 
   const modal = new DeletionPreviewModal(plugin.app, plan, async () => {
     if (plan.status !== "pending-confirm") return null;
+
+    // P1-04: re-GET and compare identity/hash immediately before DELETE.
+    let revalidate:
+      | {
+          remotePageId: string;
+          remotePath: string;
+          locale: string;
+          documentId?: string;
+          pageKey?: string;
+          versionCode?: string | null;
+          contentHash: string;
+        }
+      | undefined;
+    try {
+      const page = await client.getPage(plan.siteId, plan.remotePageId, {
+        locale: plan.locale,
+        path: plan.remotePath,
+      });
+      const snap = remoteSnapshotFromPage(page);
+      const contentHash = snap ? await hashRemoteSnapshot(snap) : "";
+      revalidate = {
+        remotePageId: page.id,
+        remotePath: page.path || plan.remotePath,
+        locale: page.locale || plan.locale,
+        documentId: plan.documentId,
+        pageKey: plan.pageKey,
+        versionCode: extractRemoteVersionCode(page.content),
+        contentHash,
+      };
+    } catch (error) {
+      if (error instanceof WikiHttpError && error.status === 404) {
+        new Notice("确认前复查：远端页面已不存在");
+      } else {
+        new Notice(`确认前复查失败：${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      }
+    }
+
     const record = await executeDeletion({
       plan,
+      revalidate,
       client: {
         deletePage: (sid, pid) => client.deletePage(sid, pid),
-        getPage: async (sid, pid) => {
+        // P1-05: only map explicit 404 to not-found; other errors stay errors.
+        getPage: async (sid, pid): Promise<DeletionPageProbe> => {
           try {
-            return await client.getPage(sid, pid);
-          } catch {
-            return null;
+            const page = await client.getPage(sid, pid);
+            return { kind: "exists", id: page.id, path: page.path, locale: page.locale, content: page.content };
+          } catch (error) {
+            if (error instanceof WikiHttpError && error.status === 404) {
+              return { kind: "not-found" };
+            }
+            return {
+              kind: "error",
+              message: error instanceof Error ? error.message : String(error),
+              status: error instanceof WikiHttpError ? error.status : undefined,
+            };
           }
         },
       },
@@ -122,8 +183,14 @@ export async function openDeletionPreviewForPath(plugin: WikiSyncPlugin, localPa
         record.tombstone;
     }
     if (plugin.documentSyncStates && state) {
-      const syncKey = documentSyncKey(state.siteId, state.pageKey, state.locale);
-      const current = plugin.documentSyncStates[syncKey];
+      const syncKey = documentSyncKey(
+        state.siteId,
+        state.pageKey,
+        state.locale,
+        state.documentId,
+        state.versionCode,
+      );
+      const current = plugin.documentSyncStates[syncKey] || state;
       if (current) {
         current.publishState = "drop";
         if (record.plan.status === "deleted" || record.plan.status === "already-absent") {
@@ -132,6 +199,7 @@ export async function openDeletionPreviewForPath(plugin: WikiSyncPlugin, localPa
         current.lastError = record.lastError;
         current.lastSyncedAt = Date.now();
         current.lastDirection = "none";
+        plugin.documentSyncStates[syncKey] = current;
       }
     }
     await plugin.persist();
