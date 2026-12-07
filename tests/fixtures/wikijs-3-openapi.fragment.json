@@ -283,6 +283,27 @@
             "description": "Page does not exist"
           }
         }
+      },
+      "delete": {
+        "summary": "Delete a page",
+        "description": "Requires delete:pages on the target. Success is HTTP 204 with empty body. 404 if missing; 403 if forbidden.",
+        "tags": [
+          "Pages"
+        ],
+        "responses": {
+          "204": {
+            "description": "Page deleted successfully"
+          },
+          "401": {
+            "description": "Missing or invalid token / user required"
+          },
+          "403": {
+            "description": "Not allowed to delete this page"
+          },
+          "404": {
+            "description": "Page does not exist"
+          }
+        }
       }
     },
     "/sites/{siteId}/pages/{pageId}/render": {

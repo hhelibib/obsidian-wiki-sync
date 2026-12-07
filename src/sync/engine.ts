@@ -2,6 +2,9 @@ import { parseYaml, type App, type FrontMatterCache, type TFile } from "obsidian
 import { marked } from "marked";
 import { WikiHttpError, WikiJsClient, type PageWrite, type WikiPage, type WikiSite } from "../api/wiki-client";
 import { publicPagePath, resolveWikiLocale } from "../content/locale";
+import { evaluatePushVersionGate, normalizeVersionCode } from "../documents/version-code";
+import { isDropRequested, readPluginPublishState } from "../documents/publish-state";
+import { extractRemoteVersionCode, embedVersionMetadata } from "../deletion";
 import { publishBlockedReason, transformMarkdown } from "../content/markdown";
 import {
   MAX_WIKI_PATH_LENGTH,
@@ -268,6 +271,27 @@ async function syncOne(
     const remote = await loadRemotePage(client, siteId, existing, wikiPath, locale);
     const remoteSnapshot = remote ? remoteSnapshotFromPage(remote) : null;
     const remoteHash = remoteSnapshot ? await hashRemoteSnapshot(remoteSnapshot) : null;
+
+    const cache = app.metadataCache.getFileCache(file);
+    const fm = (cache?.frontmatter ?? {}) as Record<string, unknown>;
+    const pluginPublish = readPluginPublishState(fm);
+    if (pluginPublish.conflict) {
+      return {
+        localPath: file.path,
+        wikiPath,
+        action: "error",
+        message: pluginPublish.message || "发布状态字段冲突",
+      };
+    }
+    if (isDropRequested(pluginPublish.state)) {
+      return {
+        localPath: file.path,
+        wikiPath,
+        action: "skipped",
+        message: "本地已标记 drop：请使用回收删除预览确认后删除远端页面（不会删除本地文件）",
+      };
+    }
+
     let plan = decideSync({
       identity,
       localPath: file.path,
@@ -357,12 +381,77 @@ async function syncOne(
     const blocked = publishBlockedReason(transformed);
     if (blocked) throw new Error(blocked);
 
-    const html = await marked.parse(transformed.markdown);
+    const localVersionCode =
+      normalizeVersionCode(meta.versionCode) ||
+      normalizeVersionCode(meta.version) ||
+      normalizeVersionCode(identity.version);
+    const remoteVersionCode = extractRemoteVersionCode(remote?.content);
+    if (remote) {
+      const gate = evaluatePushVersionGate({
+        localVersion: localVersionCode,
+        remoteVersion: remoteVersionCode,
+        remoteExists: true,
+        scope: {
+          siteId,
+          documentId: identity.documentId,
+          pageKey: identity.pageKey,
+          locale,
+        },
+      });
+      if (!gate.ok) {
+        store.records[file.path] = pendingPageRecord({
+          previous: existing,
+          identity,
+          localPath: file.path,
+          siteId,
+          remotePath: wikiPath,
+          remotePageId: remote.id,
+          observedRemoteHash: remoteHash ?? undefined,
+          status: "error",
+          message: gate.message,
+        });
+        await store.persist();
+        return {
+          localPath: file.path,
+          wikiPath,
+          action: "error",
+          message: gate.message,
+        };
+      }
+    } else if (localVersionCode) {
+      const gate = evaluatePushVersionGate({
+        localVersion: localVersionCode,
+        remoteVersion: null,
+        remoteExists: false,
+        scope: {
+          siteId,
+          documentId: identity.documentId,
+          pageKey: identity.pageKey,
+          locale,
+        },
+      });
+      if (!gate.ok) {
+        return {
+          localPath: file.path,
+          wikiPath,
+          action: "error",
+          message: gate.message,
+        };
+      }
+    }
+
+    const contentWithMeta = embedVersionMetadata(transformed.markdown, {
+      documentId: identity.documentId,
+      versionCode: localVersionCode || undefined,
+      pageKey: identity.pageKey,
+      locale,
+    });
+    const html = await marked.parse(contentWithMeta);
     const page: PageWrite = {
       path: wikiPath,
       title,
       editor: "markdown",
-      content: transformed.markdown,
+      content: contentWithMeta,
       render: typeof html === "string" ? html : String(html),
       description,
       locale,

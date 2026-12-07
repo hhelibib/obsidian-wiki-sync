@@ -3,6 +3,10 @@ import { hashPullLocal } from "./hash";
 import { mergePulledMarkdown, PullFrontmatterError } from "./markdown";
 import { findPullRecord, pendingPullRecord, pulledRecord, upsertPullRecord } from "./records";
 import { remoteCopyPath, uniquePath, type PullVault } from "./vault";
+import { parse as parseYaml } from "yaml";
+import { evaluatePullVersionGate, normalizeVersionCode } from "../documents/version-code";
+import { extractRemoteVersionCode } from "../deletion";
+import { migrateLegacyFrontmatter } from "../types/identity";
 
 export interface ExecutePullItemInput {
   item: PullPlanItem;
@@ -192,6 +196,48 @@ async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | un
   const { item, vault, records } = input;
   try {
     const existing = (await vault.exists(item.localPath)) ? await vault.read(item.localPath) : undefined;
+    if (existing) {
+      // Prefer parsing YAML frontmatter from existing markdown via simple extract
+      const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(existing);
+      let fm: Record<string, unknown> = {};
+      if (fmMatch) {
+        try {
+          const parsed = parseYaml(fmMatch[1]);
+          if (parsed && typeof parsed === "object") fm = parsed as Record<string, unknown>;
+        } catch { /* ignore */ }
+      }
+      const meta = migrateLegacyFrontmatter(fm);
+      const localVersion = normalizeVersionCode(meta.versionCode) || normalizeVersionCode(meta.version);
+      const remoteVersion = extractRemoteVersionCode(input.remoteContent);
+      const documentId = meta.documentId || (`path:` + item.remotePath);
+      const pageKey = meta.pageKey || (documentId + "/" + (localVersion || "1.0.0") + "/" + item.locale);
+      if (localVersion || remoteVersion) {
+        const gate = evaluatePullVersionGate({
+          localVersion,
+          remoteVersion,
+          scope: {
+            siteId: item.siteId,
+            documentId,
+            pageKey,
+            locale: item.locale,
+          },
+        });
+        if (!gate.ok) {
+          upsertPullRecord(records, pendingPullRecord({
+            previous,
+            siteId: item.siteId,
+            remotePageId: item.remotePageId,
+            remotePath: item.remotePath,
+            locale: item.locale,
+            localPath: item.localPath,
+            status: "conflict",
+            observedRemoteHash: item.remoteHash,
+            message: gate.message,
+          }));
+          return { localPath: item.localPath, remotePath: item.remotePath, action: "error", message: gate.message };
+        }
+      }
+    }
     const merged = mergePulledMarkdown({
       remoteContent: input.remoteContent,
       existingMarkdown: existing,

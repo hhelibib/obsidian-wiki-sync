@@ -21,6 +21,7 @@ export const PLUGIN_API_ROUTES: readonly PluginApiRoute[] = [
   { method: "GET", path: "/sites/{siteId}/pages/search" },
   { method: "GET", path: "/sites/{siteId}/pages/{pageId}" },
   { method: "PATCH", path: "/sites/{siteId}/pages/{pageId}" },
+  { method: "DELETE", path: "/sites/{siteId}/pages/{pageId}" },
   { method: "POST", path: "/sites/{siteId}/pages/{pageId}/render" },
   { method: "GET", path: "/sites/{siteId}/tree" },
   { method: "POST", path: "/sites/{siteId}/assets" },

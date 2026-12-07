@@ -73,4 +73,8 @@ export interface StoredData {
   documentSyncStates?: Record<string, import("../sync/state").DocumentSyncState>;
   /** Internal Base snapshot bodies for three-way merge (design 05). */
   baselineSnapshots?: Record<string, import("../sync/baseline").BaselineSnapshot>;
+  /** Soft-delete / drop execution history (design 05 §7). */
+  deletionRecords?: Record<string, import("../deletion").DeletionRecord>;
+  /** Tombstones for deleted remote pages (design 05 §7.4). */
+  deletionTombstones?: Record<string, import("../deletion").DeletionTombstone>;
 }

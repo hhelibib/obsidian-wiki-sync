@@ -36,6 +36,11 @@ export class PagesApi {
     await this.http.request("POST", `/_api/sites/${siteId}/pages/${pageId}/render`);
   }
 
+  /** Wiki.js 3.x: DELETE returns 204. Requires delete:pages. */
+  async deletePage(siteId: string, pageId: string): Promise<void> {
+    await this.http.request("DELETE", `/_api/sites/${siteId}/pages/${pageId}`);
+  }
+
   async findPage(siteId: string, wikiPath: string, locale: string): Promise<WikiPage | null> {
     const fromTree = await this.findPageInTree(siteId, wikiPath, locale);
     if (fromTree) return fromTree;

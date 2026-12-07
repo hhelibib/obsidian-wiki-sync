@@ -22,6 +22,8 @@ export interface WikiNoteMeta {
   publishState?: string;
   documentId?: string;
   version?: string;
+  /** Preferred SemVer field (design 05). Falls back to version when absent. */
+  versionCode?: string;
   pageKey?: string;
   owner?: string;
   languageOwner?: string;
@@ -47,7 +49,7 @@ export function buildDocumentIdentity(meta: WikiNoteMeta, fallbackLocale = ""): 
   const path = meta.path?.trim();
   const documentId = meta.documentId?.trim() || (path ? `path:${normalizeWikiPath(path)}` : "");
   if (!documentId) return null;
-  const version = meta.version?.trim() || "1";
+  const version = meta.versionCode?.trim() || meta.version?.trim() || "1";
   const locale = (meta.locale ?? "").trim() || fallbackLocale.trim();
   const pageKey = meta.pageKey?.trim() || `${documentId}/${version}/${locale}`;
   return { documentId, version, locale, pageKey };
@@ -79,7 +81,8 @@ export function migrateLegacyFrontmatter(frontmatter: Record<string, unknown> | 
   const title = firstScalar(wiki.title, source.wikiTitle, source.title);
   const description = firstScalar(wiki.description, source.wikiDescription, source.description);
   const documentId = firstScalar(wiki.documentId);
-  const version = firstScalar(wiki.version);
+  const versionCode = firstScalar(wiki.versionCode);
+  const version = versionCode ?? firstScalar(wiki.version);
   const pageKey = firstScalar(wiki.pageKey);
   const owner = firstScalar(wiki.owner, wiki.pageOwner, source.wikiOwner);
   const languageOwner = firstScalar(wiki.languageOwner, wiki.localeOwner, source.wikiLanguageOwner);

@@ -62,3 +62,6 @@ export {
   type LoadedDocumentManifest,
 } from "./vault";
 export { collectVersionFilePaths, documentVaultFrom, type DocumentVaultHost } from "./plugin-ops";
+export * from "./version-code";
+export * from "./publish-state";
+export * from "./version-migrate";

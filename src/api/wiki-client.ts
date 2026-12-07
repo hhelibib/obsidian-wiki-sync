@@ -60,6 +60,10 @@ export class WikiJsClient {
     return this.pages.findPage(siteId, wikiPath, locale);
   }
 
+  deletePage(siteId: string, pageId: string): Promise<void> {
+    return this.pages.deletePage(siteId, pageId);
+  }
+
   uploadAsset(
     siteId: string,
     fileName: string,

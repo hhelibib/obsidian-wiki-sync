@@ -23,6 +23,7 @@ import type { WikiSyncHost } from "./plugin/host";
 import { MemoryBaselineStore } from "./sync/baseline";
 import type { DocumentSyncState } from "./sync/state";
 import { migrateToDocumentSyncStates } from "./sync/state";
+import * as deletionCommands from "./plugin/deletion-commands";
 import * as mergeCommands from "./plugin/merge-commands";
 
 export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
@@ -37,6 +38,8 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
   pullRecords: Record<string, PullRecord> = {};
   documentSyncStates: Record<string, DocumentSyncState> = {};
   baselineStore = new MemoryBaselineStore();
+  deletionRecords: Record<string, import("./deletion").DeletionRecord> = {};
+  deletionTombstones: Record<string, import("./deletion").DeletionTombstone> = {};
   lastPullPlan: PullPlan | null = null;
   lastPullReport: PullReport | null = null;
   lastPullContents: Map<string, string> | null = null;
@@ -144,6 +147,14 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       },
     });
     this.addCommand({
+      id: "open-drop-deletion-preview",
+      name: "预览并确认 drop 远端删除",
+      callback: () => {
+        void deletionCommands.openDeletionPreviewForActiveFile(this);
+      },
+    });
+
+    this.addCommand({
       id: "open-document-center",
       name: "打开文档管理中心",
       callback: () => {
@@ -181,6 +192,8 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     this.pullRecords = migrated.data.pullRecords ?? {};
     this.documentSyncStates = migrated.data.documentSyncStates ?? migrateToDocumentSyncStates({ pageRecords: this.records, pullRecords: this.pullRecords });
     this.baselineStore.load(migrated.data.baselineSnapshots as any);
+    this.deletionRecords = migrated.data.deletionRecords ?? {};
+    this.deletionTombstones = migrated.data.deletionTombstones ?? {};
     const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };
     let stripLegacy = false;
     try {
@@ -234,6 +247,8 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     data.pullRecords = this.pullRecords;
     data.documentSyncStates = this.documentSyncStates;
     data.baselineSnapshots = this.baselineStore.serialize();
+    data.deletionRecords = this.deletionRecords;
+    data.deletionTombstones = this.deletionTombstones;
     await this.saveData(data);
   }
 
