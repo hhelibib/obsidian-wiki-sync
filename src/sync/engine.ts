@@ -31,6 +31,9 @@ import { hashRemoteSnapshot, remoteSnapshotFromPage, remoteSnapshotFromWrite } f
 import { groupTargetsBySite, issueMessage, resolveSyncTargets } from "./resolve-targets";
 import { preWriteBlockMessage, revalidateRemoteForWrite } from "./write-guard";
 import { withPageWriteLock } from "./write-lock";
+import { upsertUnifiedAfterPush, markUnifiedConflict } from "./unified-bridge";
+import type { DocumentSyncState } from "./state";
+import type { MemoryBaselineStore } from "./baseline";
 
 marked.use({ gfm: true, breaks: false });
 
@@ -38,6 +41,8 @@ export interface SyncStore {
   records: Record<string, PageRecord>;
   assets: Record<string, AssetRecord>;
   persist(): Promise<void>;
+  documentSyncStates?: Record<string, DocumentSyncState>;
+  baselineStore?: MemoryBaselineStore;
 }
 
 export interface SyncFilesOptions {
@@ -399,6 +404,7 @@ async function syncOne(
         status: "conflict",
         message,
       });
+      if (store.documentSyncStates) markUnifiedConflict(store.documentSyncStates, file.path, message);
       await store.persist();
       return { localPath: file.path, wikiPath, action: "conflict", message };
     }
@@ -426,6 +432,19 @@ async function syncOne(
       syncedAt: Date.now(),
     });
     await store.persist();
+    if (store.documentSyncStates) {
+      upsertUnifiedAfterPush({
+        states: store.documentSyncStates,
+        baselines: store.baselineStore,
+        siteId,
+        identity,
+        localPath: file.path,
+        remotePath: saved.page.path || wikiPath,
+        remotePageId: saved.page.id,
+        localHash: contentHash,
+        remoteHash: writtenHash,
+      });
+    }
 
     return {
       localPath: file.path,

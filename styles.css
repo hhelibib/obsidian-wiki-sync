@@ -129,3 +129,25 @@
 .wiki-sync-document-center .wiki-sync-actions button {
   margin: 0 6px 6px 0;
 }
+
+.wiki-sync-merge-modal .wiki-sync-merge-block {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.wiki-sync-merge-modal .wiki-sync-merge-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.wiki-sync-merge-modal .wiki-sync-merge-cols pre,
+.wiki-sync-merge-modal .wiki-sync-merge-block pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--background-secondary);
+  padding: 6px 8px;
+  border-radius: 6px;
+}

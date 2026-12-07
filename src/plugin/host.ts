@@ -6,6 +6,8 @@ import type { VaultMappingPreview } from "../mapping/preview";
 import type { StoredData, SyncReport, WikiSyncSettings } from "../types";
 import type { SyncPlan } from "../sync/sync-plan";
 import type { PullPlan, PullRecord, PullReport } from "../types/pull";
+import type { DocumentSyncState } from "../sync/state";
+import type { MemoryBaselineStore } from "../sync/baseline";
 
 /**
  * Stable in-plugin host surface used by command modules.
@@ -23,6 +25,8 @@ export interface WikiSyncHost {
   lastConversionPreview: ConversionPreviewResult | null;
   lastSyncPlan: SyncPlan | null;
   pullRecords: Record<string, PullRecord>;
+  documentSyncStates: Record<string, DocumentSyncState>;
+  baselineStore: MemoryBaselineStore;
   lastPullPlan: PullPlan | null;
   lastPullReport: PullReport | null;
   lastPullContents: Map<string, string> | null;

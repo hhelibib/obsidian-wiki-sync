@@ -151,6 +151,8 @@ export async function runSync(plugin: WikiSyncHost, files: TFile[]): Promise<voi
       plugin.lastReport = await syncFiles(plugin.app, plugin.settings, {
         records: plugin.records,
         assets: plugin.assets,
+        documentSyncStates: (plugin as any).documentSyncStates,
+        baselineStore: (plugin as any).baselineStore,
         persist: () => plugin.persist(),
       }, files, { mappingConfig: mapping.config });
       plugin.lastReport = await recordSyncOperator(plugin, plugin.lastReport);
@@ -216,6 +218,8 @@ export async function claimActiveNote(plugin: WikiSyncHost): Promise<void> {
       const proposal = await inspectClaimTarget(plugin.app, plugin.settings, {
         records: plugin.records,
         assets: plugin.assets,
+        documentSyncStates: (plugin as any).documentSyncStates,
+        baselineStore: (plugin as any).baselineStore,
         persist: () => plugin.persist(),
       }, file, target, client, site);
       const current = await resolveCurrentOperator(plugin);

@@ -71,4 +71,6 @@ export interface StoredData {
   pullRecords?: Record<string, PullRecord>;
   /** Unified sync states (design 05 §3.2). Optional during migration. */
   documentSyncStates?: Record<string, import("../sync/state").DocumentSyncState>;
+  /** Internal Base snapshot bodies for three-way merge (design 05). */
+  baselineSnapshots?: Record<string, import("../sync/baseline").BaselineSnapshot>;
 }

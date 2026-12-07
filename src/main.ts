@@ -20,6 +20,10 @@ import * as documentCommands from "./plugin/document-commands";
 import * as releaseDocsCommands from "./plugin/release-docs-commands";
 import { buildDiagnosticExport, renderDiagnosticMarkdown } from "./plugin/diagnostics";
 import type { WikiSyncHost } from "./plugin/host";
+import { MemoryBaselineStore } from "./sync/baseline";
+import type { DocumentSyncState } from "./sync/state";
+import { migrateToDocumentSyncStates } from "./sync/state";
+import * as mergeCommands from "./plugin/merge-commands";
 
 export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
   settings: WikiSyncSettings = { ...DEFAULT_SETTINGS };
@@ -31,6 +35,8 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
   lastConversionPreview: ConversionPreviewResult | null = null;
   lastSyncPlan = null;
   pullRecords: Record<string, PullRecord> = {};
+  documentSyncStates: Record<string, DocumentSyncState> = {};
+  baselineStore = new MemoryBaselineStore();
   lastPullPlan: PullPlan | null = null;
   lastPullReport: PullReport | null = null;
   lastPullContents: Map<string, string> | null = null;
@@ -126,6 +132,18 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       },
     });
     this.addCommand({
+      id: "open-merge-conflict",
+      name: "解决当前笔记的三方合并冲突",
+      callback: () => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) {
+          new Notice("当前没有打开的笔记");
+          return;
+        }
+        void mergeCommands.openMergeForPath(this, file.path);
+      },
+    });
+    this.addCommand({
       id: "open-document-center",
       name: "打开文档管理中心",
       callback: () => {
@@ -161,6 +179,8 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     this.assets = migrated.data.assets;
     this.syncHistory = migrated.data.syncHistory;
     this.pullRecords = migrated.data.pullRecords ?? {};
+    this.documentSyncStates = migrated.data.documentSyncStates ?? migrateToDocumentSyncStates({ pageRecords: this.records, pullRecords: this.pullRecords });
+    this.baselineStore.load(migrated.data.baselineSnapshots as any);
     const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };
     let stripLegacy = false;
     try {
@@ -212,6 +232,8 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     if (this.syncHistory) data.syncHistory = this.syncHistory;
     data.identityIndex = buildIdentityIndex(this.records);
     data.pullRecords = this.pullRecords;
+    data.documentSyncStates = this.documentSyncStates;
+    data.baselineSnapshots = this.baselineStore.serialize();
     await this.saveData(data);
   }
 

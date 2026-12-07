@@ -1,6 +1,6 @@
 {
   "name": "obsidian-wiki-sync",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Push Obsidian notes one-way to a self-hosted Wiki.js 3 site (explicit paths and directory mapping).",
   "private": true,
   "license": "MIT",

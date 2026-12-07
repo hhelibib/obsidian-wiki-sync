@@ -13,3 +13,10 @@ export {
   type BaselineSnapshotMeta,
   type BaselineStoreOptions,
 } from "./baseline";
+export {
+  findLocalPathCollisions,
+  findUnifiedByLocalPath,
+  markUnifiedConflict,
+  upsertUnifiedAfterPull,
+  upsertUnifiedAfterPush,
+} from "./unified-bridge";

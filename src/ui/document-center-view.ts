@@ -14,6 +14,7 @@ import { buildMappingPreview, type PreviewNoteInput } from "../mapping/preview";
 import { MAPPING_CONFIG_PATHS } from "../mapping/vault";
 import { historyLinesForPath, openDocumentCenterFile, openMappingConfig } from "../plugin/document-center-commands";
 import { DocumentConflictModal } from "./conflict-modal";
+import * as mergeCommands from "../plugin/merge-commands";
 import { describeDocumentCenterCounts } from "./document-filter-bar";
 import { documentCenterTargetLabel } from "./document-row";
 
@@ -261,14 +262,7 @@ export class DocumentCenterView extends ItemView {
   }
 
   private openConflict(row: DocumentCenterRow): void {
-    new DocumentConflictModal(this.app, row, async (choice) => {
-      if (choice === "overwrite-local") {
-        new Notice("已确认覆盖本地。请在拉取预览中再次执行该页，不会在此处直接写文件。");
-        await this.plugin.activatePullView();
-        return;
-      }
-      new Notice(`冲突处理：${choice}。未自动修改文件。`);
-    }).open();
+    void mergeCommands.openMergeForPath(this.plugin as any, row.localPath);
   }
 
   private async checkRemote(): Promise<void> {

@@ -60,6 +60,7 @@ export function migrateStoredData(raw: unknown): MigrationResult {
       identityIndex,
       pullRecords,
       documentSyncStates,
+      ...(isRecord(raw.baselineSnapshots) ? { baselineSnapshots: raw.baselineSnapshots as StoredData["baselineSnapshots"] } : {}),
       ...(history.entries ? { syncHistory: history.entries } : {}),
     },
     changed,
