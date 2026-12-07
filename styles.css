@@ -151,3 +151,24 @@
   padding: 6px 8px;
   border-radius: 6px;
 }
+
+
+.wiki-sync-doc-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.wiki-sync-doc-tabs button.is-active {
+  font-weight: 600;
+  text-decoration: underline;
+}
+.wiki-sync-doc-tree {
+  margin-top: 8px;
+}
+.wiki-sync-doc-tree-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 2px 0;
+}

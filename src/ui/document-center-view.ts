@@ -2,13 +2,22 @@ import { ItemView, Notice, Setting, TFile, WorkspaceLeaf } from "obsidian";
 import type WikiSyncPlugin from "../main";
 import {
   aggregateDocumentCenter,
+  buildBatchPlanPreview,
+  buildDocumentCenterTree,
+  buildRecycleBinRows,
+  computeVirtualWindow,
   countDocumentCenterRows,
   filterDocumentCenterRows,
+  listConflictTodos,
+  listFailedTasks,
+  sliceVirtualWindow,
   sortDocumentCenterRows,
   type DocumentCenterFilter,
   type DocumentCenterRow,
   type DocumentCenterSortKey,
+  type DocumentCenterTreeNode,
 } from "../document-center";
+import * as deletionCommands from "../plugin/deletion-commands";
 import { parseMappingConfig } from "../mapping/config";
 import { buildMappingPreview, type PreviewNoteInput } from "../mapping/preview";
 import { MAPPING_CONFIG_PATHS } from "../mapping/vault";
@@ -25,6 +34,10 @@ export class DocumentCenterView extends ItemView {
   private sortKey: DocumentCenterSortKey = "localPath";
   private rows: DocumentCenterRow[] = [];
   private checkingRemote = false;
+  private panel: "files" | "tree" | "conflicts" | "recycle" | "failed" = "files";
+  private selected = new Set<string>();
+  private listScrollTop = 0;
+  private expanded = new Set<string>();
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -102,6 +115,34 @@ export class DocumentCenterView extends ItemView {
       text: "默认只汇总本地 Vault、清单和本机记录，打开本视图不会访问 Wiki.js。",
     });
 
+    const tabs = root.createDiv({ cls: "wiki-sync-doc-tabs" });
+    for (const [id, label] of [
+      ["files", "文件列表"],
+      ["tree", "文档集树"],
+      ["conflicts", "冲突待办"],
+      ["recycle", "回收站"],
+      ["failed", "失败任务"],
+    ] as const) {
+      const btn = tabs.createEl("button", { text: label, cls: this.panel === id ? "is-active" : "" });
+      btn.addEventListener("click", () => {
+        this.panel = id;
+        if (id === "conflicts") this.filter = { ...this.filter, conflictOnly: true, failedOnly: undefined };
+        else if (id === "failed") this.filter = { ...this.filter, failedOnly: true, conflictOnly: undefined };
+        else this.filter = { ...this.filter, failedOnly: undefined, conflictOnly: undefined };
+        this.render();
+      });
+    }
+
+    const progress = root.createDiv({ cls: "wiki-sync-muted" });
+    const report = this.plugin.lastReport;
+    if (report) {
+      progress.setText(
+        `最近推送进度：共 ${report.items.length} 项 · created/updated/skipped/error 见同步面板（本视图只展示状态，不自动写入）`,
+      );
+    } else {
+      progress.setText("尚无本机会话同步进度。刷新本地索引不会访问网络。");
+    }
+
     const visible = sortDocumentCenterRows(filterDocumentCenterRows(this.rows, this.filter), this.sortKey);
     const counts = countDocumentCenterRows(this.rows);
     root.createEl("p", { text: describeDocumentCenterCounts(counts) });
@@ -175,21 +216,160 @@ export class DocumentCenterView extends ItemView {
     this.button(actions, "打开映射配置", () => {
       void openMappingConfig(this.plugin);
     });
+    this.button(actions, "批量计划预览", () => {
+      this.showBatchPreview(visible);
+    });
+    this.button(actions, "全选当前列表", () => {
+      for (const row of visible) this.selected.add(row.localPath);
+      new Notice(`已选 ${this.selected.size} 项（仅本地选择，不会写入）`);
+      this.render();
+    });
+    this.button(actions, "清空选择", () => {
+      this.selected.clear();
+      this.render();
+    });
+
+    if (this.panel === "tree") {
+      this.renderTree(root, buildDocumentCenterTree(visible));
+      return;
+    }
+    if (this.panel === "conflicts") {
+      this.renderConflictTodos(root, visible);
+      return;
+    }
+    if (this.panel === "recycle") {
+      this.renderRecycleBin(root);
+      return;
+    }
+    if (this.panel === "failed") {
+      this.renderFailed(root, listFailedTasks(visible));
+      return;
+    }
 
     const narrow = root.clientWidth > 0 && root.clientWidth < 720;
     if (narrow) this.renderCards(root, visible);
     else this.renderTable(root, visible);
   }
 
+  private showBatchPreview(rows: DocumentCenterRow[]): void {
+    const selectedRows = rows.filter((row) => this.selected.has(row.localPath));
+    const target = selectedRows.length ? selectedRows : rows.slice(0, 50);
+    const preview = buildBatchPlanPreview(target);
+    new Notice([preview.summary, ...preview.items.slice(0, 12).map((item) => `${item.action}: ${item.localPath} — ${item.reason}`)].join("\n"), 0);
+  }
+
+  private renderTree(root: HTMLElement, nodes: DocumentCenterTreeNode[]): void {
+    const box = root.createDiv({ cls: "wiki-sync-doc-tree" });
+    const walk = (list: DocumentCenterTreeNode[], depth: number) => {
+      for (const node of list) {
+        const row = box.createDiv({ cls: "wiki-sync-doc-tree-row" });
+        row.style.paddingLeft = `${depth * 14}px`;
+        const expandable = node.children.length > 0;
+        const open = this.expanded.has(node.id) || depth < 1;
+        const mark = expandable ? (open ? "▼" : "▶") : "•";
+        const label = row.createEl("button", {
+          text: `${mark} ${node.label}  (${node.counts.files} 文件${node.counts.conflicts ? ` · ${node.counts.conflicts} 冲突` : ""}${node.counts.errors ? ` · ${node.counts.errors} 失败` : ""})`,
+        });
+        label.addEventListener("click", () => {
+          if (expandable) {
+            if (this.expanded.has(node.id)) this.expanded.delete(node.id);
+            else this.expanded.add(node.id);
+            this.render();
+            return;
+          }
+          if (node.row) void openDocumentCenterFile(this.plugin, node.row.localPath);
+        });
+        if (node.row) {
+          this.button(row, "解决冲突", () => this.openConflict(node.row!));
+        }
+        if (expandable && open) walk(node.children, depth + 1);
+      }
+    };
+    walk(nodes, 0);
+  }
+
+  private renderConflictTodos(root: HTMLElement, rows: DocumentCenterRow[]): void {
+    const todos = listConflictTodos(rows);
+    root.createEl("p", { text: `冲突待办 ${todos.length} 项` });
+    for (const item of todos) {
+      const card = root.createDiv({ cls: "wiki-sync-doc-card" });
+      card.createEl("strong", { text: item.title });
+      card.createEl("div", { text: `${item.localPath} · ${item.source}`, cls: "wiki-sync-muted" });
+      if (item.message) card.createEl("div", { text: item.message });
+      const actions = card.createDiv({ cls: "wiki-sync-actions" });
+      this.button(actions, "打开", () => void openDocumentCenterFile(this.plugin, item.localPath));
+      this.button(actions, "解决冲突", () => void mergeCommands.openMergeForPath(this.plugin as any, item.localPath));
+    }
+  }
+
+  private renderRecycleBin(root: HTMLElement): void {
+    const recycle = buildRecycleBinRows({
+      rows: this.rows,
+      deletionRecords: this.plugin.deletionRecords,
+      tombstones: this.plugin.deletionTombstones,
+    });
+    root.createEl("p", {
+      text: `回收站 ${recycle.length} 条（drop 不删本地；可打开删除预览确认远端删除）`,
+    });
+    for (const item of recycle) {
+      const card = root.createDiv({ cls: "wiki-sync-doc-card" });
+      card.createEl("strong", { text: item.localPath });
+      card.createEl("div", {
+        text: `${item.status} · ${item.remotePath ?? "—"} · ${item.remotePageId ?? "—"}`,
+        cls: "wiki-sync-muted",
+      });
+      if (item.message) card.createEl("div", { text: item.message });
+      const actions = card.createDiv({ cls: "wiki-sync-actions" });
+      this.button(actions, "打开本地", () => void openDocumentCenterFile(this.plugin, item.localPath));
+      this.button(actions, "删除预览", () => void deletionCommands.openDeletionPreviewForPath(this.plugin, item.localPath));
+    }
+  }
+
+  private renderFailed(root: HTMLElement, rows: DocumentCenterRow[]): void {
+    root.createEl("p", { text: `失败/待恢复 ${rows.length} 项（可重试打开推送/拉取面板，不会自动写入）` });
+    for (const row of rows) {
+      const card = root.createDiv({ cls: "wiki-sync-doc-card" });
+      card.createEl("strong", { text: row.title });
+      card.createEl("div", { text: row.localPath, cls: "wiki-sync-muted" });
+      card.createEl("div", { text: row.lastError || row.pushStatus });
+      const actions = card.createDiv({ cls: "wiki-sync-actions" });
+      this.button(actions, "打开", () => void openDocumentCenterFile(this.plugin, row.localPath));
+      this.button(actions, "重试推送预览", () => void this.previewPush(row));
+      this.button(actions, "重试拉取预览", () => void this.previewPull(row));
+      this.button(actions, "解决冲突", () => this.openConflict(row));
+    }
+  }
+
   private renderTable(root: HTMLElement, rows: DocumentCenterRow[]): void {
     const table = root.createEl("table", { cls: "wiki-sync-doc-table" });
     const head = table.createEl("thead").createEl("tr");
-    for (const label of ["文档", "目标", "文档集", "技术版本", "推送", "拉取", "审核", "翻译", "最近操作", "操作"]) {
+    for (const label of ["选", "文档", "目标", "文档集", "技术版本", "推送", "拉取", "审核", "翻译", "最近操作", "操作"]) {
       head.createEl("th", { text: label });
     }
     const body = table.createEl("tbody");
-    for (const row of rows) {
+    const window = computeVirtualWindow({
+      total: rows.length,
+      scrollTop: this.listScrollTop,
+      viewportHeight: 640,
+      itemHeight: 44,
+    });
+    if (rows.length > 200) {
+      root.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: `虚拟列表：显示 ${window.start + 1}-${window.end} / ${rows.length}（滚动位置 ${this.listScrollTop}px）`,
+      });
+    }
+    const visibleRows = rows.length > 200 ? sliceVirtualWindow(rows, window) : rows;
+    for (const row of visibleRows) {
       const tr = body.createEl("tr");
+      const selectTd = tr.createEl("td");
+      const checkbox = selectTd.createEl("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = this.selected.has(row.localPath);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) this.selected.add(row.localPath);
+        else this.selected.delete(row.localPath);
+      });
       const doc = tr.createEl("td");
       doc.createEl("div", { text: row.title, cls: "wiki-sync-doc-title" });
       doc.createEl("div", { text: row.localPath, cls: "wiki-sync-muted" });

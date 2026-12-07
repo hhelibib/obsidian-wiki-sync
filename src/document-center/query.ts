@@ -10,6 +10,10 @@ export interface DocumentCenterFilter {
   pullStatus?: string;
   reviewStatus?: string;
   owner?: string;
+  /** When true, only rows with push error or lastError. */
+  failedOnly?: boolean;
+  /** When true, only conflict rows. */
+  conflictOnly?: boolean;
 }
 
 export type DocumentCenterSortKey = "localPath" | "title" | "pushStatus" | "lastSyncedAt";
@@ -42,6 +46,8 @@ export function filterDocumentCenterRows(
     if (filter.pullStatus && (row.pullStatus ?? "not-pulled") !== filter.pullStatus) return false;
     if (filter.reviewStatus && (row.reviewStatus ?? "none") !== filter.reviewStatus) return false;
     if (filter.owner && row.owner !== filter.owner) return false;
+    if (filter.failedOnly && !(row.pushStatus === "error" || Boolean(row.lastError))) return false;
+    if (filter.conflictOnly && !(row.pushStatus === "conflict" || row.pullStatus === "conflict")) return false;
     return true;
   });
 }

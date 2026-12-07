@@ -16,3 +16,10 @@ export {
   type DocumentCenterFilter,
   type DocumentCenterSortKey,
 } from "./query";
+
+export { buildDocumentCenterTree, flattenTreeFiles, type DocumentCenterTreeNode, type DocumentCenterTreeKind } from "./tree";
+export { computeVirtualWindow, sliceVirtualWindow, type VirtualWindow } from "./virtual-list";
+export { buildRecycleBinRows, type RecycleBinRow, type RecycleBinStatus } from "./recycle";
+export { buildBatchPlanPreview, type BatchPlanPreview, type BatchPlanItem } from "./batch";
+export { listConflictTodos, listFailedTasks, type ConflictTodoItem } from "./conflict-todo";
+export { mergeDocumentCenterIndex } from "./incremental";

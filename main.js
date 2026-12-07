@@ -10727,7 +10727,7 @@ var PullView = class extends import_obsidian8.ItemView {
 };
 
 // src/ui/document-center-view.ts
-var import_obsidian12 = require("obsidian");
+var import_obsidian14 = require("obsidian");
 
 // src/document-center/model.ts
 function countDocumentCenterRows(rows) {
@@ -10893,6 +10893,8 @@ function filterDocumentCenterRows(rows, filter = {}) {
     if (filter.pullStatus && (row.pullStatus ?? "not-pulled") !== filter.pullStatus) return false;
     if (filter.reviewStatus && (row.reviewStatus ?? "none") !== filter.reviewStatus) return false;
     if (filter.owner && row.owner !== filter.owner) return false;
+    if (filter.failedOnly && !(row.pushStatus === "error" || Boolean(row.lastError))) return false;
+    if (filter.conflictOnly && !(row.pushStatus === "conflict" || row.pullStatus === "conflict")) return false;
     return true;
   });
 }
@@ -10909,6 +10911,534 @@ function sortDocumentCenterRows(rows, key = "localPath") {
   return copy;
 }
 
+// src/document-center/tree.ts
+function normalizePath3(path) {
+  return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+function folderOf(localPath) {
+  const normalized = normalizePath3(localPath);
+  const slash = normalized.lastIndexOf("/");
+  return slash === -1 ? "" : normalized.slice(0, slash);
+}
+function emptyCounts() {
+  return { files: 0, conflicts: 0, errors: 0 };
+}
+function bump(counts, row) {
+  counts.files += 1;
+  if (row.pushStatus === "conflict" || row.pullStatus === "conflict") counts.conflicts += 1;
+  if (row.pushStatus === "error") counts.errors += 1;
+}
+function buildDocumentCenterTree(rows) {
+  const byDoc = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const docId = row.documentId?.trim() || "(\u672A\u5F52\u96C6)";
+    const list2 = byDoc.get(docId) ?? [];
+    list2.push(row);
+    byDoc.set(docId, list2);
+  }
+  const docs = [];
+  for (const [documentId, docRows] of [...byDoc.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const versionMap = /* @__PURE__ */ new Map();
+    for (const row of docRows) {
+      const version = row.version?.trim() || "(\u65E0\u7248\u672C)";
+      const list2 = versionMap.get(version) ?? [];
+      list2.push(row);
+      versionMap.set(version, list2);
+    }
+    const versionNodes = [];
+    const docCounts = emptyCounts();
+    for (const [version, versionRows] of [...versionMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const folderMap = /* @__PURE__ */ new Map();
+      for (const row of versionRows) {
+        const folder = folderOf(row.localPath) || "(\u6839\u76EE\u5F55)";
+        const list2 = folderMap.get(folder) ?? [];
+        list2.push(row);
+        folderMap.set(folder, list2);
+      }
+      const folderNodes = [];
+      const versionCounts = emptyCounts();
+      for (const [folder, folderRows] of [...folderMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const folderCounts = emptyCounts();
+        const files = [...folderRows].sort((a, b) => a.localPath.localeCompare(b.localPath)).map((row) => {
+          bump(folderCounts, row);
+          return {
+            id: `file:${row.localPath}`,
+            kind: "file",
+            label: row.title,
+            path: row.localPath,
+            documentId,
+            version,
+            row,
+            children: [],
+            counts: {
+              files: 1,
+              conflicts: row.pushStatus === "conflict" || row.pullStatus === "conflict" ? 1 : 0,
+              errors: row.pushStatus === "error" ? 1 : 0
+            }
+          };
+        });
+        versionCounts.files += folderCounts.files;
+        versionCounts.conflicts += folderCounts.conflicts;
+        versionCounts.errors += folderCounts.errors;
+        folderNodes.push({
+          id: `folder:${documentId}:${version}:${folder}`,
+          kind: "folder",
+          label: folder,
+          path: folder === "(\u6839\u76EE\u5F55)" ? void 0 : folder,
+          documentId,
+          version,
+          children: files,
+          counts: folderCounts
+        });
+      }
+      docCounts.files += versionCounts.files;
+      docCounts.conflicts += versionCounts.conflicts;
+      docCounts.errors += versionCounts.errors;
+      versionNodes.push({
+        id: `version:${documentId}:${version}`,
+        kind: "version",
+        label: version,
+        documentId,
+        version,
+        children: folderNodes,
+        counts: versionCounts
+      });
+    }
+    docs.push({
+      id: `document:${documentId}`,
+      kind: "document",
+      label: documentId,
+      documentId,
+      children: versionNodes,
+      counts: docCounts
+    });
+  }
+  return docs;
+}
+
+// src/document-center/virtual-list.ts
+function computeVirtualWindow(input) {
+  const itemHeight = Math.max(1, input.itemHeight);
+  const overscan = input.overscan ?? 8;
+  const total = Math.max(0, input.total);
+  if (total === 0) return { start: 0, end: 0, offset: 0, total: 0, itemHeight };
+  const visible = Math.ceil(Math.max(1, input.viewportHeight) / itemHeight);
+  const start = Math.max(0, Math.floor(Math.max(0, input.scrollTop) / itemHeight) - overscan);
+  const end = Math.min(total, start + visible + overscan * 2);
+  return { start, end, offset: start * itemHeight, total, itemHeight };
+}
+function sliceVirtualWindow(items, window2) {
+  return items.slice(window2.start, window2.end);
+}
+
+// src/document-center/recycle.ts
+function buildRecycleBinRows(input) {
+  const out = [];
+  const seenLocal = /* @__PURE__ */ new Set();
+  for (const record of Object.values(input.deletionRecords ?? {})) {
+    const plan = record.plan;
+    let status = "pending-confirm";
+    if (plan.status === "deleted" || plan.status === "already-absent") status = "deleted-local-kept";
+    else if (plan.status === "failed") status = "delete-failed";
+    else if (plan.status === "blocked-hash-mismatch") status = "remote-changed-blocked";
+    else if (plan.status.startsWith("blocked-")) status = "blocked";
+    else if (plan.status === "pending-confirm") status = "pending-confirm";
+    out.push({
+      id: record.id,
+      localPath: plan.localPath,
+      remotePath: plan.remotePath,
+      remotePageId: plan.remotePageId,
+      documentId: plan.documentId,
+      versionCode: plan.versionCode,
+      locale: plan.locale,
+      status,
+      message: record.lastError || plan.message,
+      updatedAt: record.finishedAt ?? record.confirmedAt ?? record.createdAt
+    });
+    seenLocal.add(plan.localPath);
+  }
+  for (const stone of Object.values(input.tombstones ?? {})) {
+    if (seenLocal.has(stone.localPath)) continue;
+    out.push({
+      id: `tomb:${stone.siteId}:${stone.remotePageId}`,
+      localPath: stone.localPath,
+      remotePath: stone.remotePath,
+      remotePageId: stone.remotePageId,
+      documentId: stone.documentId,
+      versionCode: stone.versionCode,
+      locale: stone.locale,
+      status: "deleted-local-kept",
+      message: stone.result === "already-absent" ? "\u8FDC\u7AEF\u5DF2\u4E0D\u5B58\u5728\uFF08\u5E42\u7B49\uFF09" : "\u8FDC\u7AEF\u5DF2\u5220\u9664\uFF0C\u672C\u5730\u4FDD\u7559",
+      updatedAt: stone.deletedAt
+    });
+    seenLocal.add(stone.localPath);
+  }
+  for (const row of input.rows ?? []) {
+    if (seenLocal.has(row.localPath)) continue;
+    if (row.lastError && /drop|回收|删除/.test(row.lastError)) {
+      out.push({
+        id: `hint:${row.localPath}`,
+        localPath: row.localPath,
+        remotePath: row.remotePath,
+        remotePageId: row.remotePageId,
+        documentId: row.documentId,
+        versionCode: row.version,
+        locale: row.locale,
+        status: "pending-drop",
+        message: row.lastError,
+        updatedAt: row.lastSyncedAt
+      });
+    }
+  }
+  return out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.localPath.localeCompare(b.localPath));
+}
+
+// src/document-center/batch.ts
+function buildBatchPlanPreview(rows) {
+  const items = rows.map((row) => {
+    if (row.pushStatus === "conflict" || row.pullStatus === "conflict") {
+      return {
+        localPath: row.localPath,
+        title: row.title,
+        action: "open-merge",
+        reason: "\u5B58\u5728\u51B2\u7A81\uFF0C\u9700\u5148\u4E09\u65B9\u5408\u5E76"
+      };
+    }
+    if (row.pushStatus === "error") {
+      return {
+        localPath: row.localPath,
+        title: row.title,
+        action: "skip",
+        reason: row.lastError || "\u4E0A\u6B21\u5931\u8D25\uFF0C\u9700\u5355\u72EC\u6062\u590D/\u91CD\u8BD5"
+      };
+    }
+    if (row.pushStatus === "local-changed" || row.pushStatus === "new") {
+      return {
+        localPath: row.localPath,
+        title: row.title,
+        action: "push-preview",
+        reason: "\u672C\u5730\u6709\u5F85\u63A8\u9001\u53D8\u66F4"
+      };
+    }
+    if (row.pullStatus === "remote-changed") {
+      return {
+        localPath: row.localPath,
+        title: row.title,
+        action: "pull-preview",
+        reason: "\u8FDC\u7AEF\u6709\u5F85\u62C9\u53D6\u53D8\u66F4"
+      };
+    }
+    return {
+      localPath: row.localPath,
+      title: row.title,
+      action: "skip",
+      reason: `\u5F53\u524D\u72B6\u6001 ${row.pushStatus}/${row.pullStatus ?? "not-pulled"}\uFF0C\u65E0\u9700\u6279\u91CF\u5199\u5165`
+    };
+  });
+  const actionable = items.filter((item) => item.action !== "skip").length;
+  return {
+    selected: rows.length,
+    items,
+    summary: `\u5DF2\u9009 ${rows.length} \u9879\uFF0C\u5176\u4E2D ${actionable} \u9879\u53EF\u8FDB\u5165\u8BA1\u5212\u9884\u89C8\uFF08\u4E0D\u4F1A\u81EA\u52A8\u6267\u884C\u5199\u5165\uFF09`
+  };
+}
+
+// src/document-center/conflict-todo.ts
+function listConflictTodos(rows) {
+  return rows.filter((row) => row.pushStatus === "conflict" || row.pullStatus === "conflict").map((row) => {
+    const push = row.pushStatus === "conflict";
+    const pull = row.pullStatus === "conflict";
+    return {
+      localPath: row.localPath,
+      title: row.title,
+      documentId: row.documentId,
+      version: row.version,
+      source: push && pull ? "both" : push ? "push" : "pull",
+      message: row.lastError
+    };
+  }).sort((a, b) => a.localPath.localeCompare(b.localPath));
+}
+function listFailedTasks(rows) {
+  return rows.filter((row) => row.pushStatus === "error" || Boolean(row.lastError)).slice().sort((a, b) => a.localPath.localeCompare(b.localPath));
+}
+
+// src/plugin/deletion-commands.ts
+init_wiki_client();
+var import_obsidian10 = require("obsidian");
+
+// src/sync/remote-hash.ts
+function remoteSnapshotFromPage(page) {
+  if (typeof page.content !== "string") return null;
+  return {
+    path: page.path,
+    title: page.title ?? "",
+    description: page.description ?? "",
+    locale: page.locale ?? "",
+    publishState: page.publishState ?? "",
+    tags: normalizeTags(page.tags),
+    content: page.content
+  };
+}
+function remoteSnapshotFromWrite(page, path = page.path) {
+  return {
+    path,
+    title: page.title,
+    description: page.description ?? "",
+    locale: page.locale,
+    publishState: page.publishState,
+    tags: normalizeTags(page.tags),
+    content: page.content
+  };
+}
+async function hashRemoteSnapshot(snapshot) {
+  return sha256Text(
+    JSON.stringify({
+      v: 1,
+      path: snapshot.path,
+      title: snapshot.title,
+      description: snapshot.description,
+      locale: snapshot.locale,
+      publishState: snapshot.publishState,
+      tags: snapshot.tags,
+      content: snapshot.content
+    })
+  );
+}
+function normalizeTags(tags) {
+  return [...tags ?? []].map((tag2) => tag2.trim()).filter(Boolean).sort();
+}
+
+// src/ui/deletion-preview-modal.ts
+var import_obsidian9 = require("obsidian");
+var DeletionPreviewModal = class extends import_obsidian9.Modal {
+  constructor(app, plan, onConfirm) {
+    super(app);
+    this.plan = plan;
+    this.onConfirm = onConfirm;
+    this.confirmed = false;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "\u5220\u9664\u9884\u89C8\uFF08\u56DE\u6536\uFF09" });
+    contentEl.createEl("p", {
+      cls: "wiki-sync-muted",
+      text: "drop \u53EA\u5220\u9664 Wiki.js \u8FDC\u7AEF\u9875\u9762\uFF0C\u4E0D\u4F1A\u5220\u9664\u672C\u5730\u6587\u4EF6\u3002\u786E\u8BA4\u524D\u8BF7\u6838\u5BF9 Page ID\u3001\u8DEF\u5F84\u4E0E\u7248\u672C\u3002"
+    });
+    const list2 = contentEl.createEl("ul");
+    const rows = [
+      ["\u672C\u5730\u6587\u4EF6", this.plan.localPath],
+      ["\u8FDC\u7AEF\u8DEF\u5F84", this.plan.remotePath],
+      ["Page ID", this.plan.remotePageId],
+      ["locale", this.plan.locale],
+      ["documentId", this.plan.documentId],
+      ["pageKey", this.plan.pageKey],
+      ["versionCode", this.plan.versionCode ?? "(\u65E0)"],
+      ["\u57FA\u7EBF Hash", this.plan.baselineRemoteHash ?? "(\u65E0)"],
+      ["\u5F53\u524D\u8FDC\u7AEF Hash", this.plan.observedRemoteHash ?? "(\u65E0)"],
+      ["\u72B6\u6001", this.plan.status]
+    ];
+    for (const [k, v] of rows) {
+      list2.createEl("li", { text: `${k}: ${v}` });
+    }
+    if (this.plan.message) contentEl.createEl("p", { text: this.plan.message });
+    new import_obsidian9.Setting(contentEl).addButton((btn) => {
+      btn.setButtonText("\u53D6\u6D88").onClick(() => this.close());
+    }).addButton((btn) => {
+      btn.setButtonText("\u786E\u8BA4\u5220\u9664\u8FDC\u7AEF").setWarning().setDisabled(!this.plan.selected || this.plan.status !== "pending-confirm").onClick(async () => {
+        if (this.confirmed) return;
+        this.confirmed = true;
+        try {
+          const result = await this.onConfirm();
+          if (!result) {
+            new import_obsidian9.Notice("\u5220\u9664\u672A\u6267\u884C");
+            return;
+          }
+          if (result.plan.status === "deleted" || result.plan.status === "already-absent") {
+            new import_obsidian9.Notice(result.plan.message || "\u8FDC\u7AEF\u5220\u9664\u5B8C\u6210\uFF1B\u672C\u5730\u6587\u4EF6\u5DF2\u4FDD\u7559");
+            this.close();
+          } else {
+            new import_obsidian9.Notice(result.lastError || result.plan.message || "\u5220\u9664\u5931\u8D25");
+            this.confirmed = false;
+          }
+        } catch (error) {
+          this.confirmed = false;
+          new import_obsidian9.Notice(error instanceof Error ? error.message : String(error));
+        }
+      });
+    });
+  }
+};
+
+// src/documents/publish-state.ts
+var PLUGIN_PUBLISH_STATES = ["published", "drop", "draft", "scheduled"];
+function normalizePluginPublishState(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim().toLowerCase();
+  if (PLUGIN_PUBLISH_STATES.includes(text)) return text;
+  return null;
+}
+function readPluginPublishState(frontmatter) {
+  const source = frontmatter ?? {};
+  const wiki = isRecord7(source.wiki) ? source.wiki : {};
+  const nested = scalar2(wiki.publishState) ?? scalar2(wiki.status);
+  const legacy = scalar2(source.wikiPublishState) ?? scalar2(source.wikiStatus);
+  const nestedNorm = normalizePluginPublishState(nested);
+  const legacyNorm = normalizePluginPublishState(legacy);
+  if (nestedNorm && legacyNorm && nestedNorm !== legacyNorm) {
+    return {
+      state: null,
+      conflict: true,
+      sources: { nested: nestedNorm, legacy: legacyNorm },
+      message: `wiki.publishState=${nestedNorm} \u4E0E wikiPublishState=${legacyNorm} \u51B2\u7A81\uFF0C\u8BF7\u624B\u52A8\u7EDF\u4E00\u540E\u518D\u540C\u6B65`
+    };
+  }
+  const state = nestedNorm ?? legacyNorm;
+  if (state) {
+    return {
+      state,
+      conflict: false,
+      sources: { nested: nestedNorm ?? void 0, legacy: legacyNorm ?? void 0 }
+    };
+  }
+  if (source.wikiPublished === true) return { state: "published", conflict: false, sources: {} };
+  if (source.wikiPublished === false) return { state: "draft", conflict: false, sources: {} };
+  return { state: null, conflict: false, sources: {} };
+}
+function isDropRequested(state) {
+  return state === "drop";
+}
+function scalar2(value) {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return void 0;
+}
+function isRecord7(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/plugin/deletion-commands.ts
+async function openDeletionPreviewForActiveFile(plugin) {
+  const file = plugin.app.workspace.getActiveFile();
+  if (!file) {
+    new import_obsidian10.Notice("\u8BF7\u5148\u6253\u5F00\u8981\u56DE\u6536\u7684\u7B14\u8BB0");
+    return;
+  }
+  await openDeletionPreviewForPath(plugin, file.path);
+}
+async function openDeletionPreviewForPath(plugin, localPath) {
+  const file = plugin.app.vault.getAbstractFileByPath(localPath);
+  if (!(file instanceof import_obsidian10.TFile)) {
+    new import_obsidian10.Notice(`\u627E\u4E0D\u5230\u672C\u5730\u6587\u4EF6\uFF1A${localPath}`);
+    return;
+  }
+  const cache = plugin.app.metadataCache.getFileCache(file);
+  const fm = cache?.frontmatter ?? {};
+  const publish = readPluginPublishState(fm);
+  if (publish.conflict) {
+    new import_obsidian10.Notice(publish.message || "\u53D1\u5E03\u72B6\u6001\u51B2\u7A81");
+    return;
+  }
+  if (!isDropRequested(publish.state)) {
+    new import_obsidian10.Notice("\u5F53\u524D\u7B14\u8BB0\u672A\u6807\u8BB0 wiki.publishState/wikiPublishState \u4E3A drop");
+    return;
+  }
+  const siteId = plugin.settings.siteId;
+  if (!siteId) {
+    new import_obsidian10.Notice("\u8BF7\u5148\u914D\u7F6E siteId");
+    return;
+  }
+  const meta = migrateLegacyFrontmatter(fm);
+  const pageKey = meta.pageKey || `${meta.documentId || file.path}/${meta.versionCode || meta.version || "1"}/${meta.locale || plugin.settings.locale}`;
+  const key = documentSyncKey(siteId, pageKey, meta.locale || plugin.settings.locale || "en");
+  let state = plugin.documentSyncStates?.[key];
+  const push = plugin.records[localPath];
+  if (!state && push) {
+    state = {
+      siteId: push.siteId || siteId,
+      documentId: push.identity.documentId,
+      versionCode: normalizeVersionCode(push.identity.version) || push.identity.version,
+      locale: push.identity.locale || plugin.settings.locale || "en",
+      pageKey: push.identity.pageKey,
+      localPath: push.localPath,
+      remotePath: push.remotePath,
+      remotePageId: push.remotePageId,
+      baseHash: push.lastSyncedRemoteHash || push.lastSyncedLocalHash || "",
+      localHash: push.lastSyncedLocalHash,
+      remoteHash: push.observedRemoteHash || push.lastSyncedRemoteHash,
+      lastSyncedAt: push.lastSyncedAt,
+      lastDirection: "push",
+      conflictStatus: "none",
+      publishState: "drop"
+    };
+  }
+  if (!state) {
+    new import_obsidian10.Notice("\u6CA1\u6709\u7EDF\u4E00\u540C\u6B65\u72B6\u6001\u6216\u63A8\u9001\u8BB0\u5F55\uFF0C\u65E0\u6CD5\u5B89\u5168\u5220\u9664\u672A\u8BA4\u9886\u9875\u9762");
+    return;
+  }
+  const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
+  let observedRemoteHash;
+  let remoteVersionCode = null;
+  if (state.remotePageId) {
+    try {
+      const page = await client.getPage(state.siteId, state.remotePageId, {
+        locale: state.locale,
+        path: state.remotePath
+      });
+      const snap = remoteSnapshotFromPage(page);
+      observedRemoteHash = snap ? await hashRemoteSnapshot(snap) : void 0;
+      remoteVersionCode = extractRemoteVersionCode(page.content);
+    } catch (error) {
+      new import_obsidian10.Notice(`\u8BFB\u53D6\u8FDC\u7AEF\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+  }
+  const plan = buildDeletionPlanItem({
+    state: { ...state, publishState: "drop" },
+    claimed: Boolean(state.remotePageId),
+    observedRemoteHash,
+    remoteVersionCode
+  });
+  const modal = new DeletionPreviewModal(plugin.app, plan, async () => {
+    if (plan.status !== "pending-confirm") return null;
+    const record = await executeDeletion({
+      plan,
+      client: {
+        deletePage: (sid, pid) => client.deletePage(sid, pid),
+        getPage: async (sid, pid) => {
+          try {
+            return await client.getPage(sid, pid);
+          } catch {
+            return null;
+          }
+        }
+      },
+      operatorLabel: "local-user"
+    });
+    if (!plugin.deletionRecords) plugin.deletionRecords = {};
+    plugin.deletionRecords[record.id] = record;
+    if (record.tombstone) {
+      if (!plugin.deletionTombstones) plugin.deletionTombstones = {};
+      plugin.deletionTombstones[tombstoneKey(record.tombstone.siteId, record.tombstone.remotePageId)] = record.tombstone;
+    }
+    if (plugin.documentSyncStates && state) {
+      const syncKey = documentSyncKey(state.siteId, state.pageKey, state.locale);
+      const current = plugin.documentSyncStates[syncKey];
+      if (current) {
+        current.publishState = "drop";
+        if (record.plan.status === "deleted" || record.plan.status === "already-absent") {
+          delete current.remotePageId;
+        }
+        current.lastError = record.lastError;
+        current.lastSyncedAt = Date.now();
+        current.lastDirection = "none";
+      }
+    }
+    await plugin.persist();
+    return record;
+  });
+  modal.open();
+}
+
 // src/mapping/config.ts
 var STRATEGIES = /* @__PURE__ */ new Set(["same", "separate", "hybrid"]);
 function parseMappingConfig(text) {
@@ -10920,7 +11450,7 @@ function parseMappingConfig(text) {
     throw new Error(`wiki-sync config YAML \u65E0\u6CD5\u89E3\u6790\uFF1A${message}`);
   }
   if (raw == null) return { ...DEFAULT_MAPPING_CONFIG, strategy: "same" };
-  if (!isRecord7(raw)) throw new Error("wiki-sync config \u5FC5\u987B\u662F\u6620\u5C04");
+  if (!isRecord8(raw)) throw new Error("wiki-sync config \u5FC5\u987B\u662F\u6620\u5C04");
   const siteId = optionalString(raw.siteId) ?? optionalString(raw.site);
   const defaultLocale = optionalString(raw.defaultLocale) ?? optionalString(raw.locale);
   const defaultVersion = optionalScalar(raw.defaultVersion) ?? optionalScalar(raw.version);
@@ -10942,7 +11472,7 @@ function readDocuments(value) {
   return value.map((item, index) => readDocument(item, index));
 }
 function readDocument(value, index) {
-  if (!isRecord7(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u4E2A documents \u9879\u4E0D\u662F\u6620\u5C04`);
+  if (!isRecord8(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u4E2A documents \u9879\u4E0D\u662F\u6620\u5C04`);
   const localRoot = optionalString(value.localRoot);
   if (!localRoot) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u4E2A documents \u9879\u7F3A\u5C11 localRoot`);
   const document2 = { localRoot };
@@ -10965,7 +11495,7 @@ function readRules(value) {
   return value.map((item, index) => readRule(item, index));
 }
 function readRule(value, index) {
-  if (!isRecord7(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u4E0D\u662F\u6620\u5C04`);
+  if (!isRecord8(value)) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u4E0D\u662F\u6620\u5C04`);
   const match = optionalString(value.match);
   if (!match) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u7F3A\u5C11 match`);
   if (value.strategy == null) throw new Error(`wiki-sync config \u7B2C ${index + 1} \u6761\u89C4\u5219\u7F3A\u5C11 strategy`);
@@ -11004,7 +11534,7 @@ function optionalScalar(value) {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return optionalString(value);
 }
-function isRecord7(value) {
+function isRecord8(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -11037,11 +11567,11 @@ function applyMappingDefaults(config, defaults) {
 }
 
 // src/plugin/document-center-commands.ts
-var import_obsidian9 = require("obsidian");
+var import_obsidian11 = require("obsidian");
 async function openDocumentCenterFile(plugin, localPath) {
   const file = plugin.app.vault.getAbstractFileByPath(localPath);
-  if (!(file instanceof import_obsidian9.TFile)) {
-    new import_obsidian9.Notice(`\u627E\u4E0D\u5230\u6587\u4EF6\uFF1A${localPath}`);
+  if (!(file instanceof import_obsidian11.TFile)) {
+    new import_obsidian11.Notice(`\u627E\u4E0D\u5230\u6587\u4EF6\uFF1A${localPath}`);
     return;
   }
   await plugin.app.workspace.getLeaf(true).openFile(file);
@@ -11049,12 +11579,12 @@ async function openDocumentCenterFile(plugin, localPath) {
 async function openMappingConfig(plugin) {
   for (const path of MAPPING_CONFIG_PATHS) {
     const file = plugin.app.vault.getAbstractFileByPath(path);
-    if (file instanceof import_obsidian9.TFile) {
+    if (file instanceof import_obsidian11.TFile) {
       await plugin.app.workspace.getLeaf(true).openFile(file);
       return;
     }
   }
-  new import_obsidian9.Notice("\u672A\u627E\u5230 .wiki-sync/config.yaml\uFF0C\u672A\u5728\u8868\u683C\u4E2D\u76F4\u63A5\u4FEE\u6539\u6620\u5C04\u3002");
+  new import_obsidian11.Notice("\u672A\u627E\u5230 .wiki-sync/config.yaml\uFF0C\u672A\u5728\u8868\u683C\u4E2D\u76F4\u63A5\u4FEE\u6539\u6620\u5C04\u3002");
 }
 function historyLinesForPath(plugin, localPath) {
   const entries = (plugin.syncHistory ?? []).filter((entry) => entry.localPath === localPath).sort((a, b) => b.at - a.at).slice(0, 20);
@@ -11067,7 +11597,7 @@ function historyLinesForPath(plugin, localPath) {
 }
 
 // src/plugin/merge-commands.ts
-var import_obsidian11 = require("obsidian");
+var import_obsidian13 = require("obsidian");
 init_wiki_client();
 
 // node_modules/marked/lib/marked.esm.js
@@ -13486,8 +14016,8 @@ async function applyConfirmedMerge(ctx) {
 }
 
 // src/ui/merge-conflict-modal.ts
-var import_obsidian10 = require("obsidian");
-var MergeConflictModal = class extends import_obsidian10.Modal {
+var import_obsidian12 = require("obsidian");
+var MergeConflictModal = class extends import_obsidian12.Modal {
   constructor(app, session, onConfirm) {
     super(app);
     this.session = session;
@@ -13526,7 +14056,7 @@ var MergeConflictModal = class extends import_obsidian10.Modal {
     const list2 = contentEl.createDiv({ cls: "wiki-sync-merge-blocks" });
     this.session.merge.blocks.forEach((block2, index) => this.renderBlock(list2, block2, index));
     contentEl.createEl("h4", { text: "\u5408\u5E76\u7ED3\u679C\u9884\u89C8\uFF08\u53EF\u7F16\u8F91\uFF09" });
-    new import_obsidian10.Setting(contentEl).addTextArea((area) => {
+    new import_obsidian12.Setting(contentEl).addTextArea((area) => {
       this.previewArea = area;
       area.setValue(this.preview);
       area.inputEl.rows = 12;
@@ -13536,7 +14066,7 @@ var MergeConflictModal = class extends import_obsidian10.Modal {
       });
     });
     const pageActions = contentEl.createDiv({ cls: "wiki-sync-actions" });
-    new import_obsidian10.Setting(pageActions).addButton((button) => {
+    new import_obsidian12.Setting(pageActions).addButton((button) => {
       button.setButtonText("\u5168\u90E8\u91C7\u7528\u672C\u5730").setWarning().onClick(() => {
         this.bulk("local");
       });
@@ -13547,7 +14077,7 @@ var MergeConflictModal = class extends import_obsidian10.Modal {
     }).addButton((button) => {
       button.setButtonText("\u5237\u65B0\u9884\u89C8").onClick(() => this.refreshPreview());
     });
-    new import_obsidian10.Setting(pageActions).addButton((button) => {
+    new import_obsidian12.Setting(pageActions).addButton((button) => {
       button.setButtonText("\u53D6\u6D88").onClick(() => this.close());
     }).addButton((button) => {
       button.setButtonText("\u786E\u8BA4\u5408\u5E76\u5E76\u540C\u6B65").setCta().onClick(() => {
@@ -13573,7 +14103,7 @@ ${truncate2(block2.base, 400)}` });
 ${truncate2(block2.local, 400)}` });
     cols.createEl("pre", { text: `Remote:
 ${truncate2(block2.remote, 400)}` });
-    new import_obsidian10.Setting(box).setName("\u5904\u7406\u65B9\u5F0F").addDropdown((dropdown) => {
+    new import_obsidian12.Setting(box).setName("\u5904\u7406\u65B9\u5F0F").addDropdown((dropdown) => {
       dropdown.addOption("defer", "\u6682\u4E0D\u5904\u7406");
       dropdown.addOption("local", "\u91C7\u7528\u672C\u5730");
       dropdown.addOption("remote", "\u91C7\u7528\u8FDC\u7AEF");
@@ -13585,7 +14115,7 @@ ${truncate2(block2.remote, 400)}` });
         this.refreshPreview();
       });
     });
-    new import_obsidian10.Setting(box).setName("\u624B\u52A8\u5185\u5BB9").addTextArea((area) => {
+    new import_obsidian12.Setting(box).setName("\u624B\u52A8\u5185\u5BB9").addTextArea((area) => {
       area.setPlaceholder("\u9009\u62E9\u300C\u624B\u52A8\u7F16\u8F91\u300D\u65F6\u586B\u5199");
       area.setValue(this.manuals[index] ?? "");
       area.inputEl.rows = 4;
@@ -13601,7 +14131,7 @@ ${truncate2(block2.remote, 400)}` });
       if (block2.status === "conflict") this.resolutions[index] = choice;
     });
     this.refreshPreview();
-    new import_obsidian10.Notice(choice === "local" ? "\u5DF2\u5C06\u51B2\u7A81\u5757\u5168\u90E8\u8BBE\u4E3A\u91C7\u7528\u672C\u5730\uFF08\u4ECD\u9700\u786E\u8BA4\uFF09" : "\u5DF2\u5C06\u51B2\u7A81\u5757\u5168\u90E8\u8BBE\u4E3A\u91C7\u7528\u8FDC\u7AEF\uFF08\u4ECD\u9700\u786E\u8BA4\uFF09");
+    new import_obsidian12.Notice(choice === "local" ? "\u5DF2\u5C06\u51B2\u7A81\u5757\u5168\u90E8\u8BBE\u4E3A\u91C7\u7528\u672C\u5730\uFF08\u4ECD\u9700\u786E\u8BA4\uFF09" : "\u5DF2\u5C06\u51B2\u7A81\u5757\u5168\u90E8\u8BBE\u4E3A\u91C7\u7528\u8FDC\u7AEF\uFF08\u4ECD\u9700\u786E\u8BA4\uFF09");
   }
   computePreview() {
     const built = buildMergedMarkdown(this.session.merge, this.resolutions, this.manuals);
@@ -13610,7 +14140,7 @@ ${truncate2(block2.remote, 400)}` });
   refreshPreview() {
     const next = this.computePreview();
     if (next == null) {
-      new import_obsidian10.Notice("\u4ECD\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u5757\uFF0C\u65E0\u6CD5\u751F\u6210\u5B8C\u6574\u9884\u89C8\u3002");
+      new import_obsidian12.Notice("\u4ECD\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u5757\uFF0C\u65E0\u6CD5\u751F\u6210\u5B8C\u6574\u9884\u89C8\u3002");
       return;
     }
     this.preview = next;
@@ -13619,7 +14149,7 @@ ${truncate2(block2.remote, 400)}` });
   async confirm() {
     const built = buildMergedMarkdown(this.session.merge, this.resolutions, this.manuals);
     if (!built.ok) {
-      new import_obsidian10.Notice(built.reason);
+      new import_obsidian12.Notice(built.reason);
       return;
     }
     const finalMarkdown = this.previewArea?.getValue() ?? this.preview ?? built.markdown;
@@ -13631,7 +14161,7 @@ ${truncate2(block2.remote, 400)}` });
       });
       this.close();
     } catch (error) {
-      new import_obsidian10.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian12.Notice(error instanceof Error ? error.message : String(error));
     }
   }
 };
@@ -13647,20 +14177,20 @@ async function openMergeForPath(plugin, localPath) {
   plugin.assertConfigured();
   const state = findUnifiedByLocalPath(plugin.documentSyncStates, localPath);
   if (!state) {
-    new import_obsidian11.Notice("\u627E\u4E0D\u5230\u8BE5\u6587\u4EF6\u7684\u7EDF\u4E00\u540C\u6B65\u72B6\u6001\uFF0C\u8BF7\u5148\u5B8C\u6210\u4E00\u6B21\u6210\u529F\u63A8\u9001\u6216\u62C9\u53D6\u4EE5\u5EFA\u7ACB\u57FA\u7EBF\u3002");
+    new import_obsidian13.Notice("\u627E\u4E0D\u5230\u8BE5\u6587\u4EF6\u7684\u7EDF\u4E00\u540C\u6B65\u72B6\u6001\uFF0C\u8BF7\u5148\u5B8C\u6210\u4E00\u6B21\u6210\u529F\u63A8\u9001\u6216\u62C9\u53D6\u4EE5\u5EFA\u7ACB\u57FA\u7EBF\u3002");
     return;
   }
   if (!state.baseSnapshotId || !state.baseHash) {
-    new import_obsidian11.Notice("\u6CA1\u6709\u5171\u540C Base \u5FEB\u7167\uFF0C\u4E0D\u80FD\u6253\u5F00\u4E09\u65B9\u5408\u5E76\u3002\u8BF7\u5148\u8BA4\u9886\u8FDC\u7AEF\u6216\u5B8C\u6210\u4E00\u6B21\u6210\u529F\u540C\u6B65\u3002");
+    new import_obsidian13.Notice("\u6CA1\u6709\u5171\u540C Base \u5FEB\u7167\uFF0C\u4E0D\u80FD\u6253\u5F00\u4E09\u65B9\u5408\u5E76\u3002\u8BF7\u5148\u8BA4\u9886\u8FDC\u7AEF\u6216\u5B8C\u6210\u4E00\u6B21\u6210\u529F\u540C\u6B65\u3002");
     return;
   }
   const file = plugin.app.vault.getAbstractFileByPath(localPath);
-  if (!(file instanceof import_obsidian11.TFile)) {
-    new import_obsidian11.Notice(`\u627E\u4E0D\u5230\u672C\u5730\u6587\u4EF6\uFF1A${localPath}`);
+  if (!(file instanceof import_obsidian13.TFile)) {
+    new import_obsidian13.Notice(`\u627E\u4E0D\u5230\u672C\u5730\u6587\u4EF6\uFF1A${localPath}`);
     return;
   }
   const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
-  const notice = new import_obsidian11.Notice("\u6B63\u5728\u51C6\u5907\u4E09\u65B9\u5408\u5E76\u2026", 0);
+  const notice = new import_obsidian13.Notice("\u6B63\u5728\u51C6\u5907\u4E09\u65B9\u5408\u5E76\u2026", 0);
   try {
     const session = await buildMergeSession({
       state,
@@ -13681,7 +14211,7 @@ async function openMergeForPath(plugin, localPath) {
     state.conflictStatus = "needs-merge";
     await plugin.persist();
     new MergeConflictModal(plugin.app, session, async (choice) => {
-      const working = new import_obsidian11.Notice("\u6B63\u5728\u6821\u9A8C\u5E76\u5199\u56DE\u5408\u5E76\u7ED3\u679C\u2026", 0);
+      const working = new import_obsidian13.Notice("\u6B63\u5728\u6821\u9A8C\u5E76\u5199\u56DE\u5408\u5E76\u7ED3\u679C\u2026", 0);
       try {
         const result = await applyConfirmedMerge({
           session,
@@ -13725,7 +14255,7 @@ async function openMergeForPath(plugin, localPath) {
         plugin.refreshDocumentCenterView();
         plugin.refreshView();
         working.hide();
-        new import_obsidian11.Notice("\u5408\u5E76\u5DF2\u5199\u56DE\u672C\u5730\u4E0E\u8FDC\u7AEF\uFF0C\u7EDF\u4E00\u57FA\u7EBF\u5DF2\u66F4\u65B0\u3002");
+        new import_obsidian13.Notice("\u5408\u5E76\u5DF2\u5199\u56DE\u672C\u5730\u4E0E\u8FDC\u7AEF\uFF0C\u7EDF\u4E00\u57FA\u7EBF\u5DF2\u66F4\u65B0\u3002");
       } catch (error) {
         working.hide();
         throw error;
@@ -13733,7 +14263,7 @@ async function openMergeForPath(plugin, localPath) {
     }).open();
   } catch (error) {
     notice.hide();
-    new import_obsidian11.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian13.Notice(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -13760,7 +14290,7 @@ function documentCenterTargetLabel(row) {
 
 // src/ui/document-center-view.ts
 var DOCUMENT_CENTER_VIEW_TYPE = "wiki-sync-document-center-view";
-var DocumentCenterView = class extends import_obsidian12.ItemView {
+var DocumentCenterView = class extends import_obsidian14.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -13768,6 +14298,10 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
     this.sortKey = "localPath";
     this.rows = [];
     this.checkingRemote = false;
+    this.panel = "files";
+    this.selected = /* @__PURE__ */ new Set();
+    this.listScrollTop = 0;
+    this.expanded = /* @__PURE__ */ new Set();
   }
   getViewType() {
     return DOCUMENT_CENTER_VIEW_TYPE;
@@ -13814,7 +14348,7 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
         }));
         return buildMappingPreview(notes, config).rows;
       } catch (error) {
-        new import_obsidian12.Notice(`\u8BFB\u53D6\u6620\u5C04\u914D\u7F6E\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
+        new import_obsidian14.Notice(`\u8BFB\u53D6\u6620\u5C04\u914D\u7F6E\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
         return this.plugin.lastMappingPreview?.rows ?? [];
       }
     }
@@ -13830,10 +14364,36 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
       cls: "wiki-sync-muted",
       text: "\u9ED8\u8BA4\u53EA\u6C47\u603B\u672C\u5730 Vault\u3001\u6E05\u5355\u548C\u672C\u673A\u8BB0\u5F55\uFF0C\u6253\u5F00\u672C\u89C6\u56FE\u4E0D\u4F1A\u8BBF\u95EE Wiki.js\u3002"
     });
+    const tabs = root.createDiv({ cls: "wiki-sync-doc-tabs" });
+    for (const [id, label2] of [
+      ["files", "\u6587\u4EF6\u5217\u8868"],
+      ["tree", "\u6587\u6863\u96C6\u6811"],
+      ["conflicts", "\u51B2\u7A81\u5F85\u529E"],
+      ["recycle", "\u56DE\u6536\u7AD9"],
+      ["failed", "\u5931\u8D25\u4EFB\u52A1"]
+    ]) {
+      const btn = tabs.createEl("button", { text: label2, cls: this.panel === id ? "is-active" : "" });
+      btn.addEventListener("click", () => {
+        this.panel = id;
+        if (id === "conflicts") this.filter = { ...this.filter, conflictOnly: true, failedOnly: void 0 };
+        else if (id === "failed") this.filter = { ...this.filter, failedOnly: true, conflictOnly: void 0 };
+        else this.filter = { ...this.filter, failedOnly: void 0, conflictOnly: void 0 };
+        this.render();
+      });
+    }
+    const progress = root.createDiv({ cls: "wiki-sync-muted" });
+    const report = this.plugin.lastReport;
+    if (report) {
+      progress.setText(
+        `\u6700\u8FD1\u63A8\u9001\u8FDB\u5EA6\uFF1A\u5171 ${report.items.length} \u9879 \xB7 created/updated/skipped/error \u89C1\u540C\u6B65\u9762\u677F\uFF08\u672C\u89C6\u56FE\u53EA\u5C55\u793A\u72B6\u6001\uFF0C\u4E0D\u81EA\u52A8\u5199\u5165\uFF09`
+      );
+    } else {
+      progress.setText("\u5C1A\u65E0\u672C\u673A\u4F1A\u8BDD\u540C\u6B65\u8FDB\u5EA6\u3002\u5237\u65B0\u672C\u5730\u7D22\u5F15\u4E0D\u4F1A\u8BBF\u95EE\u7F51\u7EDC\u3002");
+    }
     const visible = sortDocumentCenterRows(filterDocumentCenterRows(this.rows, this.filter), this.sortKey);
     const counts = countDocumentCenterRows(this.rows);
     root.createEl("p", { text: describeDocumentCenterCounts(counts) });
-    new import_obsidian12.Setting(root).setName("\u641C\u7D22").setDesc("\u6309\u6807\u9898\u3001\u8DEF\u5F84\u3001documentId\u3001pageKey \u6216 Wiki \u8DEF\u5F84\u7B5B\u9009\u3002\u4E0D\u4F1A\u6539\u6587\u6863\uFF0C\u4E5F\u4E0D\u4F1A\u8BBF\u95EE\u7F51\u7EDC\u3002").addText((text) => {
+    new import_obsidian14.Setting(root).setName("\u641C\u7D22").setDesc("\u6309\u6807\u9898\u3001\u8DEF\u5F84\u3001documentId\u3001pageKey \u6216 Wiki \u8DEF\u5F84\u7B5B\u9009\u3002\u4E0D\u4F1A\u6539\u6587\u6863\uFF0C\u4E5F\u4E0D\u4F1A\u8BBF\u95EE\u7F51\u7EDC\u3002").addText((text) => {
       text.setPlaceholder("\u641C\u7D22");
       text.setValue(this.filter.query ?? "");
       text.onChange((value) => {
@@ -13841,28 +14401,28 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
         this.render();
       });
     });
-    new import_obsidian12.Setting(root).setName("\u6587\u6863\u96C6").addText((text) => {
+    new import_obsidian14.Setting(root).setName("\u6587\u6863\u96C6").addText((text) => {
       text.setValue(this.filter.documentId ?? "");
       text.onChange((value) => {
         this.filter = { ...this.filter, documentId: value.trim() || void 0 };
         this.render();
       });
     });
-    new import_obsidian12.Setting(root).setName("\u6280\u672F\u7248\u672C").addText((text) => {
+    new import_obsidian14.Setting(root).setName("\u6280\u672F\u7248\u672C").addText((text) => {
       text.setValue(this.filter.version ?? "");
       text.onChange((value) => {
         this.filter = { ...this.filter, version: value.trim() || void 0 };
         this.render();
       });
     });
-    new import_obsidian12.Setting(root).setName("Locale").addText((text) => {
+    new import_obsidian14.Setting(root).setName("Locale").addText((text) => {
       text.setValue(this.filter.locale ?? "");
       text.onChange((value) => {
         this.filter = { ...this.filter, locale: value.trim() || void 0 };
         this.render();
       });
     });
-    new import_obsidian12.Setting(root).setName("\u63A8\u9001\u72B6\u6001").addText((text) => {
+    new import_obsidian14.Setting(root).setName("\u63A8\u9001\u72B6\u6001").addText((text) => {
       text.setPlaceholder("synced / conflict / unmapped \u2026");
       text.setValue(this.filter.pushStatus ?? "");
       text.onChange((value) => {
@@ -13870,14 +14430,14 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
         this.render();
       });
     });
-    new import_obsidian12.Setting(root).setName("\u5BA1\u6838\u72B6\u6001").addText((text) => {
+    new import_obsidian14.Setting(root).setName("\u5BA1\u6838\u72B6\u6001").addText((text) => {
       text.setValue(this.filter.reviewStatus ?? "");
       text.onChange((value) => {
         this.filter = { ...this.filter, reviewStatus: value.trim() || void 0 };
         this.render();
       });
     });
-    new import_obsidian12.Setting(root).setName("\u6392\u5E8F").addDropdown((dropdown) => {
+    new import_obsidian14.Setting(root).setName("\u6392\u5E8F").addDropdown((dropdown) => {
       dropdown.addOption("localPath", "\u8DEF\u5F84");
       dropdown.addOption("title", "\u6807\u9898");
       dropdown.addOption("pushStatus", "\u63A8\u9001\u72B6\u6001");
@@ -13898,19 +14458,152 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
     this.button(actions, "\u6253\u5F00\u6620\u5C04\u914D\u7F6E", () => {
       void openMappingConfig(this.plugin);
     });
+    this.button(actions, "\u6279\u91CF\u8BA1\u5212\u9884\u89C8", () => {
+      this.showBatchPreview(visible);
+    });
+    this.button(actions, "\u5168\u9009\u5F53\u524D\u5217\u8868", () => {
+      for (const row of visible) this.selected.add(row.localPath);
+      new import_obsidian14.Notice(`\u5DF2\u9009 ${this.selected.size} \u9879\uFF08\u4EC5\u672C\u5730\u9009\u62E9\uFF0C\u4E0D\u4F1A\u5199\u5165\uFF09`);
+      this.render();
+    });
+    this.button(actions, "\u6E05\u7A7A\u9009\u62E9", () => {
+      this.selected.clear();
+      this.render();
+    });
+    if (this.panel === "tree") {
+      this.renderTree(root, buildDocumentCenterTree(visible));
+      return;
+    }
+    if (this.panel === "conflicts") {
+      this.renderConflictTodos(root, visible);
+      return;
+    }
+    if (this.panel === "recycle") {
+      this.renderRecycleBin(root);
+      return;
+    }
+    if (this.panel === "failed") {
+      this.renderFailed(root, listFailedTasks(visible));
+      return;
+    }
     const narrow = root.clientWidth > 0 && root.clientWidth < 720;
     if (narrow) this.renderCards(root, visible);
     else this.renderTable(root, visible);
   }
+  showBatchPreview(rows) {
+    const selectedRows = rows.filter((row) => this.selected.has(row.localPath));
+    const target = selectedRows.length ? selectedRows : rows.slice(0, 50);
+    const preview = buildBatchPlanPreview(target);
+    new import_obsidian14.Notice([preview.summary, ...preview.items.slice(0, 12).map((item) => `${item.action}: ${item.localPath} \u2014 ${item.reason}`)].join("\n"), 0);
+  }
+  renderTree(root, nodes) {
+    const box = root.createDiv({ cls: "wiki-sync-doc-tree" });
+    const walk = (list2, depth) => {
+      for (const node of list2) {
+        const row = box.createDiv({ cls: "wiki-sync-doc-tree-row" });
+        row.style.paddingLeft = `${depth * 14}px`;
+        const expandable = node.children.length > 0;
+        const open = this.expanded.has(node.id) || depth < 1;
+        const mark = expandable ? open ? "\u25BC" : "\u25B6" : "\u2022";
+        const label2 = row.createEl("button", {
+          text: `${mark} ${node.label}  (${node.counts.files} \u6587\u4EF6${node.counts.conflicts ? ` \xB7 ${node.counts.conflicts} \u51B2\u7A81` : ""}${node.counts.errors ? ` \xB7 ${node.counts.errors} \u5931\u8D25` : ""})`
+        });
+        label2.addEventListener("click", () => {
+          if (expandable) {
+            if (this.expanded.has(node.id)) this.expanded.delete(node.id);
+            else this.expanded.add(node.id);
+            this.render();
+            return;
+          }
+          if (node.row) void openDocumentCenterFile(this.plugin, node.row.localPath);
+        });
+        if (node.row) {
+          this.button(row, "\u89E3\u51B3\u51B2\u7A81", () => this.openConflict(node.row));
+        }
+        if (expandable && open) walk(node.children, depth + 1);
+      }
+    };
+    walk(nodes, 0);
+  }
+  renderConflictTodos(root, rows) {
+    const todos = listConflictTodos(rows);
+    root.createEl("p", { text: `\u51B2\u7A81\u5F85\u529E ${todos.length} \u9879` });
+    for (const item of todos) {
+      const card = root.createDiv({ cls: "wiki-sync-doc-card" });
+      card.createEl("strong", { text: item.title });
+      card.createEl("div", { text: `${item.localPath} \xB7 ${item.source}`, cls: "wiki-sync-muted" });
+      if (item.message) card.createEl("div", { text: item.message });
+      const actions = card.createDiv({ cls: "wiki-sync-actions" });
+      this.button(actions, "\u6253\u5F00", () => void openDocumentCenterFile(this.plugin, item.localPath));
+      this.button(actions, "\u89E3\u51B3\u51B2\u7A81", () => void openMergeForPath(this.plugin, item.localPath));
+    }
+  }
+  renderRecycleBin(root) {
+    const recycle = buildRecycleBinRows({
+      rows: this.rows,
+      deletionRecords: this.plugin.deletionRecords,
+      tombstones: this.plugin.deletionTombstones
+    });
+    root.createEl("p", {
+      text: `\u56DE\u6536\u7AD9 ${recycle.length} \u6761\uFF08drop \u4E0D\u5220\u672C\u5730\uFF1B\u53EF\u6253\u5F00\u5220\u9664\u9884\u89C8\u786E\u8BA4\u8FDC\u7AEF\u5220\u9664\uFF09`
+    });
+    for (const item of recycle) {
+      const card = root.createDiv({ cls: "wiki-sync-doc-card" });
+      card.createEl("strong", { text: item.localPath });
+      card.createEl("div", {
+        text: `${item.status} \xB7 ${item.remotePath ?? "\u2014"} \xB7 ${item.remotePageId ?? "\u2014"}`,
+        cls: "wiki-sync-muted"
+      });
+      if (item.message) card.createEl("div", { text: item.message });
+      const actions = card.createDiv({ cls: "wiki-sync-actions" });
+      this.button(actions, "\u6253\u5F00\u672C\u5730", () => void openDocumentCenterFile(this.plugin, item.localPath));
+      this.button(actions, "\u5220\u9664\u9884\u89C8", () => void openDeletionPreviewForPath(this.plugin, item.localPath));
+    }
+  }
+  renderFailed(root, rows) {
+    root.createEl("p", { text: `\u5931\u8D25/\u5F85\u6062\u590D ${rows.length} \u9879\uFF08\u53EF\u91CD\u8BD5\u6253\u5F00\u63A8\u9001/\u62C9\u53D6\u9762\u677F\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u5199\u5165\uFF09` });
+    for (const row of rows) {
+      const card = root.createDiv({ cls: "wiki-sync-doc-card" });
+      card.createEl("strong", { text: row.title });
+      card.createEl("div", { text: row.localPath, cls: "wiki-sync-muted" });
+      card.createEl("div", { text: row.lastError || row.pushStatus });
+      const actions = card.createDiv({ cls: "wiki-sync-actions" });
+      this.button(actions, "\u6253\u5F00", () => void openDocumentCenterFile(this.plugin, row.localPath));
+      this.button(actions, "\u91CD\u8BD5\u63A8\u9001\u9884\u89C8", () => void this.previewPush(row));
+      this.button(actions, "\u91CD\u8BD5\u62C9\u53D6\u9884\u89C8", () => void this.previewPull(row));
+      this.button(actions, "\u89E3\u51B3\u51B2\u7A81", () => this.openConflict(row));
+    }
+  }
   renderTable(root, rows) {
     const table = root.createEl("table", { cls: "wiki-sync-doc-table" });
     const head = table.createEl("thead").createEl("tr");
-    for (const label2 of ["\u6587\u6863", "\u76EE\u6807", "\u6587\u6863\u96C6", "\u6280\u672F\u7248\u672C", "\u63A8\u9001", "\u62C9\u53D6", "\u5BA1\u6838", "\u7FFB\u8BD1", "\u6700\u8FD1\u64CD\u4F5C", "\u64CD\u4F5C"]) {
+    for (const label2 of ["\u9009", "\u6587\u6863", "\u76EE\u6807", "\u6587\u6863\u96C6", "\u6280\u672F\u7248\u672C", "\u63A8\u9001", "\u62C9\u53D6", "\u5BA1\u6838", "\u7FFB\u8BD1", "\u6700\u8FD1\u64CD\u4F5C", "\u64CD\u4F5C"]) {
       head.createEl("th", { text: label2 });
     }
     const body = table.createEl("tbody");
-    for (const row of rows) {
+    const window2 = computeVirtualWindow({
+      total: rows.length,
+      scrollTop: this.listScrollTop,
+      viewportHeight: 640,
+      itemHeight: 44
+    });
+    if (rows.length > 200) {
+      root.createEl("p", {
+        cls: "wiki-sync-muted",
+        text: `\u865A\u62DF\u5217\u8868\uFF1A\u663E\u793A ${window2.start + 1}-${window2.end} / ${rows.length}\uFF08\u6EDA\u52A8\u4F4D\u7F6E ${this.listScrollTop}px\uFF09`
+      });
+    }
+    const visibleRows = rows.length > 200 ? sliceVirtualWindow(rows, window2) : rows;
+    for (const row of visibleRows) {
       const tr = body.createEl("tr");
+      const selectTd = tr.createEl("td");
+      const checkbox = selectTd.createEl("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = this.selected.has(row.localPath);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) this.selected.add(row.localPath);
+        else this.selected.delete(row.localPath);
+      });
       const doc = tr.createEl("td");
       doc.createEl("div", { text: row.title, cls: "wiki-sync-doc-title" });
       doc.createEl("div", { text: row.localPath, cls: "wiki-sync-muted" });
@@ -13957,22 +14650,22 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
   }
   async previewPush(row) {
     const file = this.plugin.app.vault.getAbstractFileByPath(row.localPath);
-    if (!(file instanceof import_obsidian12.TFile)) {
-      new import_obsidian12.Notice(`\u627E\u4E0D\u5230\u6587\u4EF6\uFF1A${row.localPath}`);
+    if (!(file instanceof import_obsidian14.TFile)) {
+      new import_obsidian14.Notice(`\u627E\u4E0D\u5230\u6587\u4EF6\uFF1A${row.localPath}`);
       return;
     }
     await this.plugin.app.workspace.getLeaf(true).openFile(file);
     await this.plugin.activateView();
-    new import_obsidian12.Notice(`\u5DF2\u6253\u5F00\u63A8\u9001\u9762\u677F\uFF0C\u8BF7\u5148\u67E5\u770B ${row.localPath} \u7684\u540C\u6B65\u8BA1\u5212\u518D\u6267\u884C\u3002\u4E0D\u4F1A\u6279\u91CF\u8986\u76D6\u3002`);
+    new import_obsidian14.Notice(`\u5DF2\u6253\u5F00\u63A8\u9001\u9762\u677F\uFF0C\u8BF7\u5148\u67E5\u770B ${row.localPath} \u7684\u540C\u6B65\u8BA1\u5212\u518D\u6267\u884C\u3002\u4E0D\u4F1A\u6279\u91CF\u8986\u76D6\u3002`);
   }
   async previewPull(row) {
     await this.plugin.activatePullView();
-    new import_obsidian12.Notice(`\u5DF2\u6253\u5F00\u62C9\u53D6\u9762\u677F\u3002\u9ED8\u8BA4\u53EA\u5E94\u66F4\u65B0\u672C\u5730\u672A\u53D8\u5316\u7684\u9875\u9762\uFF1A${row.localPath}`);
+    new import_obsidian14.Notice(`\u5DF2\u6253\u5F00\u62C9\u53D6\u9762\u677F\u3002\u9ED8\u8BA4\u53EA\u5E94\u66F4\u65B0\u672C\u5730\u672A\u53D8\u5316\u7684\u9875\u9762\uFF1A${row.localPath}`);
   }
   showHistory(row) {
     const lines = historyLinesForPath(this.plugin, row.localPath);
     const remote = [row.remotePageId ? `\u8FDC\u7AEF Page ID\uFF1A${row.remotePageId}` : "", row.remotePath ? `\u8FDC\u7AEF\u8DEF\u5F84\uFF1A${row.remotePath}` : ""].filter(Boolean);
-    new import_obsidian12.Notice(["\u672C\u5730\u540C\u6B65\u8BB0\u5F55\uFF1A", ...remote, ...lines].join("\n"), 0);
+    new import_obsidian14.Notice(["\u672C\u5730\u540C\u6B65\u8BB0\u5F55\uFF1A", ...remote, ...lines].join("\n"), 0);
   }
   openConflict(row) {
     void openMergeForPath(this.plugin, row.localPath);
@@ -13980,11 +14673,11 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
   async checkRemote() {
     if (this.checkingRemote) return;
     const visible = filterDocumentCenterRows(this.rows, this.filter);
-    new import_obsidian12.Notice(`\u68C0\u67E5\u8FDC\u7AEF\u53EA\u4F1A\u9488\u5BF9\u5F53\u524D\u7B5B\u9009\u7684 ${visible.length} \u7BC7\u6587\u6863\u8BBF\u95EE Wiki.js\uFF0C\u4E0D\u4F1A\u5728\u6253\u5F00\u89C6\u56FE\u65F6\u81EA\u52A8\u6267\u884C\u3002`);
+    new import_obsidian14.Notice(`\u68C0\u67E5\u8FDC\u7AEF\u53EA\u4F1A\u9488\u5BF9\u5F53\u524D\u7B5B\u9009\u7684 ${visible.length} \u7BC7\u6587\u6863\u8BBF\u95EE Wiki.js\uFF0C\u4E0D\u4F1A\u5728\u6253\u5F00\u89C6\u56FE\u65F6\u81EA\u52A8\u6267\u884C\u3002`);
     try {
       this.plugin.assertConfigured();
     } catch (error) {
-      new import_obsidian12.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian14.Notice(error instanceof Error ? error.message : String(error));
       return;
     }
     this.checkingRemote = true;
@@ -14004,12 +14697,12 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
         for (const page of result.entries) remotePaths.add(`${page.locale}::${page.path}`);
       }
       const missing = visible.filter((row) => row.remotePath && !remotePaths.has(`${row.locale ?? ""}::${row.remotePath}`));
-      new import_obsidian12.Notice(
+      new import_obsidian14.Notice(
         complete ? `\u8FDC\u7AEF\u68C0\u67E5\u5B8C\u6210\uFF1A\u7B5B\u9009\u8303\u56F4\u5185 ${visible.length} \u7BC7\uFF0C\u76EE\u5F55\u547D\u4E2D ${remotePaths.size} \u6761\u8DEF\u5F84\uFF0C\u672A\u547D\u4E2D ${missing.length} \u7BC7\u3002\u672A\u4FEE\u6539\u672C\u5730\u6587\u4EF6\u3002` : `\u8FDC\u7AEF\u76EE\u5F55\u4E0D\u5B8C\u6574\uFF0C\u672A\u63A8\u65AD\u5220\u9664\u3002\u76EE\u5F55\u547D\u4E2D ${remotePaths.size} \u6761\u8DEF\u5F84\u3002\u672A\u4FEE\u6539\u672C\u5730\u6587\u4EF6\u3002`,
         0
       );
     } catch (error) {
-      new import_obsidian12.Notice(`\u68C0\u67E5\u8FDC\u7AEF\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
+      new import_obsidian14.Notice(`\u68C0\u67E5\u8FDC\u7AEF\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.checkingRemote = false;
     }
@@ -14017,7 +14710,7 @@ var DocumentCenterView = class extends import_obsidian12.ItemView {
 };
 
 // src/plugin/sync-commands.ts
-var import_obsidian15 = require("obsidian");
+var import_obsidian17 = require("obsidian");
 init_wiki_client();
 
 // src/content/frontmatter.ts
@@ -14750,7 +15443,7 @@ function yamlQuote(value) {
 }
 
 // src/sync/engine.ts
-var import_obsidian13 = require("obsidian");
+var import_obsidian15 = require("obsidian");
 init_wiki_client();
 
 // src/content/locale.ts
@@ -14805,52 +15498,6 @@ function unique2(values) {
     result.push(trimmed);
   }
   return result;
-}
-
-// src/documents/publish-state.ts
-var PLUGIN_PUBLISH_STATES = ["published", "drop", "draft", "scheduled"];
-function normalizePluginPublishState(value) {
-  if (typeof value !== "string") return null;
-  const text = value.trim().toLowerCase();
-  if (PLUGIN_PUBLISH_STATES.includes(text)) return text;
-  return null;
-}
-function readPluginPublishState(frontmatter) {
-  const source = frontmatter ?? {};
-  const wiki = isRecord8(source.wiki) ? source.wiki : {};
-  const nested = scalar2(wiki.publishState) ?? scalar2(wiki.status);
-  const legacy = scalar2(source.wikiPublishState) ?? scalar2(source.wikiStatus);
-  const nestedNorm = normalizePluginPublishState(nested);
-  const legacyNorm = normalizePluginPublishState(legacy);
-  if (nestedNorm && legacyNorm && nestedNorm !== legacyNorm) {
-    return {
-      state: null,
-      conflict: true,
-      sources: { nested: nestedNorm, legacy: legacyNorm },
-      message: `wiki.publishState=${nestedNorm} \u4E0E wikiPublishState=${legacyNorm} \u51B2\u7A81\uFF0C\u8BF7\u624B\u52A8\u7EDF\u4E00\u540E\u518D\u540C\u6B65`
-    };
-  }
-  const state = nestedNorm ?? legacyNorm;
-  if (state) {
-    return {
-      state,
-      conflict: false,
-      sources: { nested: nestedNorm ?? void 0, legacy: legacyNorm ?? void 0 }
-    };
-  }
-  if (source.wikiPublished === true) return { state: "published", conflict: false, sources: {} };
-  if (source.wikiPublished === false) return { state: "draft", conflict: false, sources: {} };
-  return { state: null, conflict: false, sources: {} };
-}
-function isDropRequested(state) {
-  return state === "drop";
-}
-function scalar2(value) {
-  if (typeof value === "string" && value.trim()) return value.trim();
-  return void 0;
-}
-function isRecord8(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 // src/sync/content-hash.ts
@@ -15025,48 +15672,6 @@ function looseIdentityMatch(record, input) {
   const inputLocale = input.identity?.locale;
   if (recordLocale && inputLocale && recordLocale !== inputLocale) return false;
   return true;
-}
-
-// src/sync/remote-hash.ts
-function remoteSnapshotFromPage(page) {
-  if (typeof page.content !== "string") return null;
-  return {
-    path: page.path,
-    title: page.title ?? "",
-    description: page.description ?? "",
-    locale: page.locale ?? "",
-    publishState: page.publishState ?? "",
-    tags: normalizeTags(page.tags),
-    content: page.content
-  };
-}
-function remoteSnapshotFromWrite(page, path = page.path) {
-  return {
-    path,
-    title: page.title,
-    description: page.description ?? "",
-    locale: page.locale,
-    publishState: page.publishState,
-    tags: normalizeTags(page.tags),
-    content: page.content
-  };
-}
-async function hashRemoteSnapshot(snapshot) {
-  return sha256Text(
-    JSON.stringify({
-      v: 1,
-      path: snapshot.path,
-      title: snapshot.title,
-      description: snapshot.description,
-      locale: snapshot.locale,
-      publishState: snapshot.publishState,
-      tags: snapshot.tags,
-      content: snapshot.content
-    })
-  );
-}
-function normalizeTags(tags) {
-  return [...tags ?? []].map((tag2) => tag2.trim()).filter(Boolean).sort();
 }
 
 // src/sync/write-guard.ts
@@ -15678,7 +16283,7 @@ async function readFrontmatter(app, file) {
   const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return void 0;
   try {
-    const parsed = (0, import_obsidian13.parseYaml)(match[1]);
+    const parsed = (0, import_obsidian15.parseYaml)(match[1]);
     if (parsed && typeof parsed === "object") return parsed;
   } catch {
     return void 0;
@@ -15690,8 +16295,8 @@ function errorMessage(error) {
 }
 
 // src/ui/claim-modal.ts
-var import_obsidian14 = require("obsidian");
-var ClaimModal = class extends import_obsidian14.Modal {
+var import_obsidian16 = require("obsidian");
+var ClaimModal = class extends import_obsidian16.Modal {
   constructor(app, context, onChoose) {
     super(app);
     this.context = context;
@@ -15742,23 +16347,23 @@ var ClaimModal = class extends import_obsidian14.Modal {
     diff.createEl("h4", { text: "\u5185\u5BB9\u6458\u8981" });
     diff.createEl("p", { text: `\u672C\u5730\uFF1A${proposal.localExcerpt ?? excerptForClaim("")}` });
     diff.createEl("p", { text: `\u8FDC\u7AEF\uFF1A${proposal.remoteExcerpt ?? excerptForClaim(proposal.remoteContent)}` });
-    new import_obsidian14.Setting(contentEl).setName("\u6211\u786E\u8BA4\u8981\u7528\u8FDC\u7AEF\u6B63\u6587\u8986\u76D6\u5F53\u524D\u7B14\u8BB0").setDesc("\u53EA\u6709\u52FE\u9009\u540E\uFF0C\u300C\u4ECE\u8FDC\u7AEF\u8986\u76D6\u672C\u5730\u300D\u624D\u4F1A\u6267\u884C\u3002\u8FD9\u662F\u4E8C\u6B21\u786E\u8BA4\u3002").addToggle((toggle) => {
+    new import_obsidian16.Setting(contentEl).setName("\u6211\u786E\u8BA4\u8981\u7528\u8FDC\u7AEF\u6B63\u6587\u8986\u76D6\u5F53\u524D\u7B14\u8BB0").setDesc("\u53EA\u6709\u52FE\u9009\u540E\uFF0C\u300C\u4ECE\u8FDC\u7AEF\u8986\u76D6\u672C\u5730\u300D\u624D\u4F1A\u6267\u884C\u3002\u8FD9\u662F\u4E8C\u6B21\u786E\u8BA4\u3002").addToggle((toggle) => {
       toggle.setValue(false);
       toggle.onChange((value) => {
         this.confirmRemoteOverwrite = value;
       });
     });
-    new import_obsidian14.Setting(contentEl).setName("\u6211\u786E\u8BA4\u8981\u7528\u672C\u5730\u5185\u5BB9\u8986\u76D6 Wiki.js \u4E0A\u7684\u9875\u9762").setDesc("\u53EA\u6709\u52FE\u9009\u540E\uFF0C\u300C\u4EE5\u672C\u5730\u4E3A\u51C6\u300D\u624D\u4F1A\u6267\u884C\u3002\u8FD9\u662F\u4E8C\u6B21\u786E\u8BA4\u3002").addToggle((toggle) => {
+    new import_obsidian16.Setting(contentEl).setName("\u6211\u786E\u8BA4\u8981\u7528\u672C\u5730\u5185\u5BB9\u8986\u76D6 Wiki.js \u4E0A\u7684\u9875\u9762").setDesc("\u53EA\u6709\u52FE\u9009\u540E\uFF0C\u300C\u4EE5\u672C\u5730\u4E3A\u51C6\u300D\u624D\u4F1A\u6267\u884C\u3002\u8FD9\u662F\u4E8C\u6B21\u786E\u8BA4\u3002").addToggle((toggle) => {
       toggle.setValue(false);
       toggle.onChange((value) => {
         this.confirmLocal = value;
       });
     });
     const actions = contentEl.createDiv({ cls: "wiki-sync-actions" });
-    new import_obsidian14.Setting(actions).addButton((button) => {
+    new import_obsidian16.Setting(actions).addButton((button) => {
       button.setButtonText("\u4ECE\u8FDC\u7AEF\u8986\u76D6\u672C\u5730").setCta().setDisabled(!canOverwrite).onClick(() => {
         if (!this.confirmRemoteOverwrite) {
-          new import_obsidian14.Notice("\u8BF7\u5148\u52FE\u9009\u4E8C\u6B21\u786E\u8BA4\uFF1A\u4ECE\u8FDC\u7AEF\u8986\u76D6\u672C\u5730\u4F1A\u6539\u5199\u5F53\u524D\u7B14\u8BB0");
+          new import_obsidian16.Notice("\u8BF7\u5148\u52FE\u9009\u4E8C\u6B21\u786E\u8BA4\uFF1A\u4ECE\u8FDC\u7AEF\u8986\u76D6\u672C\u5730\u4F1A\u6539\u5199\u5F53\u524D\u7B14\u8BB0");
           return;
         }
         void this.choose("overwrite-local-from-remote", { confirmOverwriteRemote: false, confirmOverwriteLocal: true });
@@ -15770,7 +16375,7 @@ var ClaimModal = class extends import_obsidian14.Modal {
     }).addButton((button) => {
       button.setButtonText("\u4EE5\u672C\u5730\u4E3A\u51C6").onClick(() => {
         if (!this.confirmLocal) {
-          new import_obsidian14.Notice("\u8BF7\u5148\u52FE\u9009\u4E8C\u6B21\u786E\u8BA4\uFF1A\u4EE5\u672C\u5730\u4E3A\u51C6\u4F1A\u8986\u76D6\u8FDC\u7AEF\u9875\u9762");
+          new import_obsidian16.Notice("\u8BF7\u5148\u52FE\u9009\u4E8C\u6B21\u786E\u8BA4\uFF1A\u4EE5\u672C\u5730\u4E3A\u51C6\u4F1A\u8986\u76D6\u8FDC\u7AEF\u9875\u9762");
           return;
         }
         void this.choose("accept-local", { confirmOverwriteRemote: true, confirmOverwriteLocal: false });
@@ -15789,7 +16394,7 @@ var ClaimModal = class extends import_obsidian14.Modal {
       await this.onChoose(choice, flags);
       this.close();
     } catch (error) {
-      new import_obsidian14.Notice(error instanceof Error ? error.message : String(error));
+      new import_obsidian16.Notice(error instanceof Error ? error.message : String(error));
     }
   }
 };
@@ -17252,27 +17857,27 @@ async function syncAll(plugin) {
 async function syncActive(plugin) {
   const file = plugin.app.workspace.getActiveFile();
   if (!file || file.extension !== "md") {
-    new import_obsidian15.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
+    new import_obsidian17.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
     return;
   }
   await runSync(plugin, [file]);
 }
 async function previewConversion(plugin) {
-  const notice = new import_obsidian15.Notice("\u6B63\u5728\u9884\u89C8 Markdown \u8F6C\u6362\u2026", 0);
+  const notice = new import_obsidian17.Notice("\u6B63\u5728\u9884\u89C8 Markdown \u8F6C\u6362\u2026", 0);
   try {
     plugin.lastConversionPreview = await buildConversionPreview(plugin);
     notice.hide();
     const items = plugin.lastConversionPreview.items;
     const blocked = items.filter((item) => item.errors.length).length;
     const warn2 = items.reduce((sum, item) => sum + item.warnings.length, 0);
-    new import_obsidian15.Notice(
+    new import_obsidian17.Notice(
       blocked ? `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\uFF0C\u5176\u4E2D ${blocked} \u7BC7\u5B58\u5728\u4F1A\u963B\u6B62\u53D1\u5E03\u7684\u9644\u4EF6\u95EE\u9898\u3002` : warn2 ? `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\uFF0C\u5171 ${warn2} \u6761\u63D0\u793A\u3002` : `\u5DF2\u9884\u89C8 ${items.length} \u7BC7\u7B14\u8BB0\u7684\u8F6C\u6362\u7ED3\u679C\u3002`
     );
     await plugin.activateView();
     plugin.refreshView();
   } catch (error) {
     notice.hide();
-    new import_obsidian15.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian17.Notice(error instanceof Error ? error.message : String(error));
   }
 }
 async function buildConversionPreview(plugin) {
@@ -17299,20 +17904,20 @@ async function buildConversionPreview(plugin) {
   return { items, scope: "vault" };
 }
 async function previewMappings(plugin) {
-  const notice = new import_obsidian15.Notice("\u6B63\u5728\u8BA1\u7B97\u6620\u5C04\u9884\u89C8\u2026", 0);
+  const notice = new import_obsidian17.Notice("\u6B63\u5728\u8BA1\u7B97\u6620\u5C04\u9884\u89C8\u2026", 0);
   try {
     const preview = await buildMappingPreview2(plugin);
     plugin.lastMappingPreview = preview;
     notice.hide();
     const conflictCount = preview.conflicts.length;
-    new import_obsidian15.Notice(
+    new import_obsidian17.Notice(
       conflictCount ? `\u6620\u5C04\u9884\u89C8\uFF1A${preview.items.length} \u7BC7\u53EF\u53D1\u5E03\uFF0C${conflictCount} \u7EC4\u8DEF\u5F84\u51B2\u7A81` : `\u6620\u5C04\u9884\u89C8\uFF1A${preview.items.length} \u7BC7\u53EF\u53D1\u5E03`
     );
     await plugin.activateView();
     plugin.refreshView();
   } catch (error) {
     notice.hide();
-    new import_obsidian15.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian17.Notice(error instanceof Error ? error.message : String(error));
   }
 }
 async function mappingConfigForSync(plugin) {
@@ -17348,21 +17953,21 @@ async function buildMappingPreview2(plugin) {
 }
 async function runSync(plugin, files) {
   if (plugin.syncing) {
-    new import_obsidian15.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
+    new import_obsidian17.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
     return;
   }
   try {
     plugin.assertConfigured();
   } catch (error) {
-    new import_obsidian15.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian17.Notice(error instanceof Error ? error.message : String(error));
     return;
   }
   plugin.syncing = true;
-  const notice = new import_obsidian15.Notice("\u6B63\u5728\u540C\u6B65\u5230 Wiki.js\u2026", 0);
+  const notice = new import_obsidian17.Notice("\u6B63\u5728\u540C\u6B65\u5230 Wiki.js\u2026", 0);
   try {
     const mapping = await mappingConfigForSync(plugin);
     if (mapping.error) {
-      new import_obsidian15.Notice(`\u6620\u5C04\u914D\u7F6E\u65E0\u6CD5\u4F7F\u7528\uFF1A${mapping.error}\u3002\u5C06\u53EA\u540C\u6B65\u5199\u4E86\u663E\u5F0F\u8DEF\u5F84\u7684\u7B14\u8BB0\u3002`);
+      new import_obsidian17.Notice(`\u6620\u5C04\u914D\u7F6E\u65E0\u6CD5\u4F7F\u7528\uFF1A${mapping.error}\u3002\u5C06\u53EA\u540C\u6B65\u5199\u4E86\u663E\u5F0F\u8DEF\u5F84\u7684\u7B14\u8BB0\u3002`);
     }
     plugin.lastReport = await syncFiles(plugin.app, plugin.settings, {
       records: plugin.records,
@@ -17376,11 +17981,11 @@ async function runSync(plugin, files) {
     const report = plugin.lastReport;
     await touchTranslationsFromReport(plugin, report);
     notice.hide();
-    new import_obsidian15.Notice(`\u540C\u6B65\u5B8C\u6210\uFF1A\u65B0\u5EFA ${report.created}\uFF0C\u66F4\u65B0 ${report.updated}\uFF0C\u51B2\u7A81 ${report.conflicts}\uFF0C\u8FDC\u7AEF\u5DF2\u6539 ${report.remoteChanged}\uFF0C\u672A\u8986\u76D6 ${report.adopted}\uFF0C\u5931\u8D25 ${report.failed}`);
+    new import_obsidian17.Notice(`\u540C\u6B65\u5B8C\u6210\uFF1A\u65B0\u5EFA ${report.created}\uFF0C\u66F4\u65B0 ${report.updated}\uFF0C\u51B2\u7A81 ${report.conflicts}\uFF0C\u8FDC\u7AEF\u5DF2\u6539 ${report.remoteChanged}\uFF0C\u672A\u8986\u76D6 ${report.adopted}\uFF0C\u5931\u8D25 ${report.failed}`);
     plugin.refreshView();
   } catch (error) {
     notice.hide();
-    new import_obsidian15.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian17.Notice(error instanceof Error ? error.message : String(error));
   } finally {
     plugin.syncing = false;
   }
@@ -17407,15 +18012,15 @@ async function claimActiveNote(plugin) {
   try {
     plugin.assertConfigured();
   } catch (error) {
-    new import_obsidian15.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian17.Notice(error instanceof Error ? error.message : String(error));
     return;
   }
   const file = plugin.app.workspace.getActiveFile();
   if (!file || file.extension !== "md") {
-    new import_obsidian15.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
+    new import_obsidian17.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
     return;
   }
-  const notice = new import_obsidian15.Notice("\u6B63\u5728\u8BFB\u53D6\u8FDC\u7AEF\u9875\u9762\u2026", 0);
+  const notice = new import_obsidian17.Notice("\u6B63\u5728\u8BFB\u53D6\u8FDC\u7AEF\u9875\u9762\u2026", 0);
   try {
     const mapping = await mappingConfigForSync(plugin);
     const frontmatter = plugin.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await plugin.app.vault.read(file));
@@ -17451,13 +18056,13 @@ async function claimActiveNote(plugin) {
         unsavedLocalChanges
       });
       if (decision.choice === "defer") {
-        new import_obsidian15.Notice(decision.message);
+        new import_obsidian17.Notice(decision.message);
         return;
       }
       if (decision.choice === "record-state-only") {
         plugin.records[proposal.localPath] = decision.record;
         await plugin.persist();
-        new import_obsidian15.Notice(decision.message);
+        new import_obsidian17.Notice(decision.message);
         plugin.refreshView();
         return;
       }
@@ -17487,7 +18092,7 @@ async function claimActiveNote(plugin) {
           remoteHash: after.remoteHash
         });
         await plugin.persist();
-        new import_obsidian15.Notice(decision.message);
+        new import_obsidian17.Notice(decision.message);
         plugin.refreshView();
         return;
       }
@@ -17503,12 +18108,12 @@ async function claimActiveNote(plugin) {
       });
       plugin.lastReport = await recordSyncOperator(plugin, plugin.lastReport);
       await plugin.persist();
-      new import_obsidian15.Notice(plugin.lastReport.items[0]?.message ?? decision.message);
+      new import_obsidian17.Notice(plugin.lastReport.items[0]?.message ?? decision.message);
       plugin.refreshView();
     }).open();
   } catch (error) {
     notice.hide();
-    new import_obsidian15.Notice(error instanceof Error ? error.message : String(error));
+    new import_obsidian17.Notice(error instanceof Error ? error.message : String(error));
   }
 }
 async function touchTranslationsFromReport(plugin, report) {
@@ -17542,7 +18147,7 @@ function hasUnsavedChanges(app, file) {
   const leaves = app.workspace.getLeavesOfType("markdown");
   for (const leaf of leaves) {
     const view = leaf.view;
-    if (!(view instanceof import_obsidian15.MarkdownView) || view.file?.path !== file.path) continue;
+    if (!(view instanceof import_obsidian17.MarkdownView) || view.file?.path !== file.path) continue;
     const buffer = view.editor?.getValue();
     if (typeof buffer !== "string") continue;
     const saved = view.data;
@@ -17552,7 +18157,7 @@ function hasUnsavedChanges(app, file) {
 }
 
 // src/plugin/document-commands.ts
-var import_obsidian16 = require("obsidian");
+var import_obsidian18 = require("obsidian");
 function documentVault(plugin) {
   return documentVaultFrom(plugin.app.vault.adapter, () => plugin.app.vault.getFiles().map((file) => file.path));
 }
@@ -17577,7 +18182,7 @@ async function createDocumentCollection(plugin, input) {
   });
   await saveDocumentManifest(vault, manifest);
   await plugin.refreshDocuments();
-  new import_obsidian16.Notice(`\u5DF2\u521B\u5EFA\u6587\u6863\u96C6 ${manifest.documentId}`);
+  new import_obsidian18.Notice(`\u5DF2\u521B\u5EFA\u6587\u6863\u96C6 ${manifest.documentId}`);
 }
 async function createDocumentVersion2(plugin, documentId, input) {
   const vault = documentVault(plugin);
@@ -17586,7 +18191,7 @@ async function createDocumentVersion2(plugin, documentId, input) {
   const next = createDocumentVersion(loaded.manifest, input);
   await saveDocumentManifest(vault, next);
   await plugin.refreshDocuments();
-  new import_obsidian16.Notice(`\u5DF2\u521B\u5EFA\u7248\u672C ${input.versionId.trim()}`);
+  new import_obsidian18.Notice(`\u5DF2\u521B\u5EFA\u7248\u672C ${input.versionId.trim()}`);
 }
 async function copyDocumentVersion(plugin, documentId, sourceVersion, targetVersion) {
   const vault = documentVault(plugin);
@@ -17597,7 +18202,7 @@ async function copyDocumentVersion(plugin, documentId, sourceVersion, targetVers
   const files = [];
   for (const path of collectVersionFilePaths(source, allMarkdown)) {
     const file = plugin.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof import_obsidian16.TFile)) continue;
+    if (!(file instanceof import_obsidian18.TFile)) continue;
     files.push({ localPath: path, markdown: await plugin.app.vault.read(file) });
   }
   if (files.length === 0) throw new Error(`\u7248\u672C ${sourceVersion} \u4E0B\u6CA1\u6709\u53EF\u590D\u5236\u7684\u7B14\u8BB0`);
@@ -17608,7 +18213,7 @@ async function copyDocumentVersion(plugin, documentId, sourceVersion, targetVers
   });
   await applyVersionCopy(vault, plan);
   await plugin.refreshDocuments();
-  new import_obsidian16.Notice(`\u5DF2\u590D\u5236 ${sourceVersion} \u5230 ${targetVersion}\uFF0C\u5171 ${plan.files.length} \u7BC7\uFF0C\u672A\u6539\u52A8\u6E90\u7248\u672C\u6587\u4EF6`);
+  new import_obsidian18.Notice(`\u5DF2\u590D\u5236 ${sourceVersion} \u5230 ${targetVersion}\uFF0C\u5171 ${plan.files.length} \u7BC7\uFF0C\u672A\u6539\u52A8\u6E90\u7248\u672C\u6587\u4EF6`);
 }
 async function changeVersionStatus(plugin, documentId, versionId, status) {
   const nextStatus = status.trim();
@@ -17621,12 +18226,12 @@ async function changeVersionStatus(plugin, documentId, versionId, status) {
   const next = transitionVersionStatus(loaded.manifest, versionId.trim(), nextStatus);
   await saveDocumentManifest(vault, next);
   await plugin.refreshDocuments();
-  new import_obsidian16.Notice(`\u7248\u672C ${versionId} \u5DF2\u6539\u4E3A ${nextStatus}\u3002\u5F52\u6863\u4E0D\u4F1A\u5220\u9664\u5386\u53F2\u5185\u5BB9\u3002`);
+  new import_obsidian18.Notice(`\u7248\u672C ${versionId} \u5DF2\u6539\u4E3A ${nextStatus}\u3002\u5F52\u6863\u4E0D\u4F1A\u5220\u9664\u5386\u53F2\u5185\u5BB9\u3002`);
 }
 async function publishDocumentVersion(plugin, documentId, versionId, options2) {
   plugin.assertConfigured();
   if (plugin.syncing) {
-    new import_obsidian16.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
+    new import_obsidian18.Notice("\u540C\u6B65\u6B63\u5728\u8FDB\u884C");
     return;
   }
   const vault = documentVault(plugin);
@@ -17643,7 +18248,7 @@ async function publishDocumentVersion(plugin, documentId, versionId, options2) {
   const files = [];
   for (const note of notes) {
     const file = plugin.app.vault.getAbstractFileByPath(note.localPath);
-    if (file instanceof import_obsidian16.TFile && file.extension === "md") {
+    if (file instanceof import_obsidian18.TFile && file.extension === "md") {
       existing.push(note.localPath);
       files.push(file);
     } else if (file) {
@@ -17695,7 +18300,7 @@ async function publishDocumentVersion(plugin, documentId, versionId, options2) {
     throw new Error(staleHint);
   }
   plugin.syncing = true;
-  const notice = new import_obsidian16.Notice(`\u6B63\u5728\u53D1\u5E03 ${documentId} ${versionId}\u2026`, 0);
+  const notice = new import_obsidian18.Notice(`\u6B63\u5728\u53D1\u5E03 ${documentId} ${versionId}\u2026`, 0);
   try {
     const mapping = await mappingConfigForSync(plugin);
     const pathHints = {};
@@ -17739,7 +18344,7 @@ async function publishDocumentVersion(plugin, documentId, versionId, options2) {
     }
     await plugin.refreshDocuments();
     notice.hide();
-    new import_obsidian16.Notice(
+    new import_obsidian18.Notice(
       outcome.success ? `\u7248\u672C ${versionId} \u53D1\u5E03\u6210\u529F${outcome.defaultVersionSwitched ? `\uFF0C\u9ED8\u8BA4\u7248\u672C\u5DF2\u5207\u6362\u4E3A ${outcome.defaultVersion}` : ""}` : `\u7248\u672C ${versionId} \u53D1\u5E03\u672A\u5B8C\u5168\u6210\u529F\uFF0C\u9ED8\u8BA4\u7248\u672C\u4ECD\u4E3A ${outcome.defaultVersion ?? "\u672A\u8BBE\u7F6E"}`
     );
     plugin.refreshView();
@@ -17764,7 +18369,7 @@ async function submitVersionReview(plugin, documentId, versionId, options2) {
   if (notes.length === 0) throw new Error(`\u7248\u672C ${versionId} \u6CA1\u6709\u53EF\u5BA1\u6838\u7684\u7B14\u8BB0`);
   const existing = notes.map((note) => note.localPath).filter((path) => {
     const file = plugin.app.vault.getAbstractFileByPath(path);
-    return file instanceof import_obsidian16.TFile && file.extension === "md";
+    return file instanceof import_obsidian18.TFile && file.extension === "md";
   });
   const integrity = inspectVersionNotes(notes, existing);
   if (integrity.missing > 0) {
@@ -17774,7 +18379,7 @@ async function submitVersionReview(plugin, documentId, versionId, options2) {
   const items = [];
   for (const note of notes) {
     const file = plugin.app.vault.getAbstractFileByPath(note.localPath);
-    const frontmatter = file instanceof import_obsidian16.TFile ? plugin.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await plugin.app.vault.read(file)) : void 0;
+    const frontmatter = file instanceof import_obsidian18.TFile ? plugin.app.metadataCache.getFileCache(file)?.frontmatter ?? parseMarkdownFrontmatter(await plugin.app.vault.read(file)) : void 0;
     const ownership = resolveOwnership(
       ownershipFromFrontmatter(frontmatter),
       note.locale,
@@ -17800,7 +18405,7 @@ async function submitVersionReview(plugin, documentId, versionId, options2) {
   });
   await saveReviewBatch(documentVault(plugin), batch);
   await plugin.refreshReviews();
-  new import_obsidian16.Notice(`\u5DF2\u63D0\u4EA4 ${documentId} ${versionId} \u5BA1\u6838\uFF0C\u5171 ${items.length} \u7BC7`);
+  new import_obsidian18.Notice(`\u5DF2\u63D0\u4EA4 ${documentId} ${versionId} \u5BA1\u6838\uFF0C\u5171 ${items.length} \u7BC7`);
   return batch;
 }
 async function decideVersionReview(plugin, batchId, decision, comment) {
@@ -17812,7 +18417,7 @@ async function decideVersionReview(plugin, batchId, decision, comment) {
   const next = decideReviewBatch(current, decision, reviewer, comment);
   await saveReviewBatch(documentVault(plugin), next);
   await plugin.refreshReviews();
-  new import_obsidian16.Notice(decision === "approved" ? `\u5DF2\u6279\u51C6 ${batchId}\uFF0C\u53EF\u4EE5\u53D1\u5E03` : `\u5DF2\u9A73\u56DE ${batchId}`);
+  new import_obsidian18.Notice(decision === "approved" ? `\u5DF2\u6279\u51C6 ${batchId}\uFF0C\u53EF\u4EE5\u53D1\u5E03` : `\u5DF2\u9A73\u56DE ${batchId}`);
   return next;
 }
 async function removeMissingDocumentPages(plugin, documentId, versionId) {
@@ -17822,12 +18427,12 @@ async function removeMissingDocumentPages(plugin, documentId, versionId) {
   const existing = plugin.app.vault.getMarkdownFiles().map((file) => file.path);
   const result = removeMissingVersionPages(loaded.manifest, versionId.trim(), existing);
   if (result.removed.length === 0) {
-    new import_obsidian16.Notice(`\u7248\u672C ${versionId} \u6CA1\u6709\u9700\u8981\u4ECE\u6E05\u5355\u79FB\u9664\u7684\u7F3A\u5931\u9875\u9762`);
+    new import_obsidian18.Notice(`\u7248\u672C ${versionId} \u6CA1\u6709\u9700\u8981\u4ECE\u6E05\u5355\u79FB\u9664\u7684\u7F3A\u5931\u9875\u9762`);
     return 0;
   }
   await saveDocumentManifest(vault, result.manifest);
   await plugin.refreshDocuments();
-  new import_obsidian16.Notice(`\u5DF2\u4ECE\u7248\u672C ${versionId} \u6E05\u5355\u79FB\u9664 ${result.removed.length} \u4E2A\u7F3A\u5931\u9875\u9762\uFF0C\u672A\u5199\u5165 Wiki.js`);
+  new import_obsidian18.Notice(`\u5DF2\u4ECE\u7248\u672C ${versionId} \u6E05\u5355\u79FB\u9664 ${result.removed.length} \u4E2A\u7F3A\u5931\u9875\u9762\uFF0C\u672A\u5199\u5165 Wiki.js`);
   return result.removed.length;
 }
 async function currentReviewHashes(plugin, notes) {
@@ -17839,7 +18444,7 @@ async function currentReviewHashes(plugin, notes) {
 }
 async function hashNoteForReview(plugin, note) {
   const file = plugin.app.vault.getAbstractFileByPath(note.localPath);
-  if (!(file instanceof import_obsidian16.TFile)) throw new Error(`\u627E\u4E0D\u5230\u7B14\u8BB0 ${note.localPath}`);
+  if (!(file instanceof import_obsidian18.TFile)) throw new Error(`\u627E\u4E0D\u5230\u7B14\u8BB0 ${note.localPath}`);
   const markdown = await plugin.app.vault.read(file);
   const assetHashes = await hashReferencedAssetsForReview(plugin, file);
   return hashReviewContent(reviewHashInputFromMarkdown(note.localPath, markdown, {
@@ -17862,7 +18467,7 @@ async function hashReferencedAssetsForReview(plugin, source) {
 }
 
 // src/plugin/release-docs-commands.ts
-var import_obsidian17 = require("obsidian");
+var import_obsidian19 = require("obsidian");
 
 // src/release-docs/change-record.ts
 var CHANGE_TYPES = [
@@ -18143,11 +18748,11 @@ function openRecordChangeModal(plugin) {
       const targetVersion = String(values.targetVersion ?? "").trim();
       const changeType = String(values.changeType ?? "feature").trim();
       if (!title || !summary || !docId || !targetVersion) {
-        new import_obsidian17.Notice("\u8BF7\u586B\u5199\u6587\u6863\u96C6\u3001\u76EE\u6807\u7248\u672C\u3001\u6807\u9898\u548C\u53D8\u66F4\u6458\u8981\u3002");
+        new import_obsidian19.Notice("\u8BF7\u586B\u5199\u6587\u6863\u96C6\u3001\u76EE\u6807\u7248\u672C\u3001\u6807\u9898\u548C\u53D8\u66F4\u6458\u8981\u3002");
         return;
       }
       if (!isChangeType(changeType)) {
-        new import_obsidian17.Notice("\u53D8\u66F4\u7C7B\u578B\u65E0\u6548\u3002");
+        new import_obsidian19.Notice("\u53D8\u66F4\u7C7B\u578B\u65E0\u6548\u3002");
         return;
       }
       const changeId = String(values.changeId ?? "").trim() || inferChangeId(docId, title);
@@ -18155,7 +18760,7 @@ function openRecordChangeModal(plugin) {
       const fileName2 = changeRecordFileName({ changeId, title });
       const localPath = `${folder}/${fileName2}`;
       if (await plugin.app.vault.adapter.exists(localPath)) {
-        new import_obsidian17.Notice(`\u53D8\u66F4\u8BB0\u5F55\u5DF2\u5B58\u5728\uFF1A${localPath}`);
+        new import_obsidian19.Notice(`\u53D8\u66F4\u8BB0\u5F55\u5DF2\u5B58\u5728\uFF1A${localPath}`);
         return;
       }
       const markdown = buildChangeRecordMarkdown({
@@ -18194,12 +18799,12 @@ ${summary}
 `
           );
         }
-        new import_obsidian17.Notice(`\u5DF2\u521B\u5EFA\u53D8\u66F4\u8BB0\u5F55\u548C\u529F\u80FD\u6587\u6863\uFF1A${localPath}\u3001${featurePath}`);
+        new import_obsidian19.Notice(`\u5DF2\u521B\u5EFA\u53D8\u66F4\u8BB0\u5F55\u548C\u529F\u80FD\u6587\u6863\uFF1A${localPath}\u3001${featurePath}`);
       } else {
-        new import_obsidian17.Notice(`\u5DF2\u521B\u5EFA\u53D8\u66F4\u8BB0\u5F55\uFF1A${localPath}`);
+        new import_obsidian19.Notice(`\u5DF2\u521B\u5EFA\u53D8\u66F4\u8BB0\u5F55\uFF1A${localPath}`);
       }
       const file = plugin.app.vault.getAbstractFileByPath(localPath);
-      if (file instanceof import_obsidian17.TFile) await plugin.app.workspace.getLeaf(true).openFile(file);
+      if (file instanceof import_obsidian19.TFile) await plugin.app.workspace.getLeaf(true).openFile(file);
     }
   ).open();
 }
@@ -18207,7 +18812,7 @@ async function compileReleaseNotes(plugin, documentId, versionId) {
   const docId = documentId || plugin.documentManifests[0]?.manifest.documentId;
   const ver = versionId || plugin.documentManifests.find((item) => item.manifest.documentId === docId)?.manifest.versions.at(-1)?.id;
   if (!docId || !ver) {
-    new import_obsidian17.Notice("\u6CA1\u6709\u53EF\u6574\u7406\u7684\u6587\u6863\u96C6\u6216\u7248\u672C\u3002");
+    new import_obsidian19.Notice("\u6CA1\u6709\u53EF\u6574\u7406\u7684\u6587\u6863\u96C6\u6216\u7248\u672C\u3002");
     return null;
   }
   const folder = changeRootFor(plugin, docId, ver);
@@ -18218,7 +18823,7 @@ async function compileReleaseNotes(plugin, documentId, versionId) {
   }
   const collected = collectChangeRecords(files, ver);
   if (collected.issues.length) {
-    new import_obsidian17.Notice(`\u6574\u7406\u65F6\u53D1\u73B0 ${collected.issues.length} \u4E2A\u5B57\u6BB5\u95EE\u9898\uFF0C\u4ECD\u4F1A\u751F\u6210\u8349\u7A3F\u3002`, 8e3);
+    new import_obsidian19.Notice(`\u6574\u7406\u65F6\u53D1\u73B0 ${collected.issues.length} \u4E2A\u5B57\u6BB5\u95EE\u9898\uFF0C\u4ECD\u4F1A\u751F\u6210\u8349\u7A3F\u3002`, 8e3);
   }
   const loaded = plugin.documentManifests.find((item) => item.manifest.documentId === docId);
   const title = loaded?.manifest.title || docId;
@@ -18231,12 +18836,12 @@ async function compileReleaseNotes(plugin, documentId, versionId) {
   await ensureFolder2(plugin, outputPath.split("/").slice(0, -1).join("/"));
   await plugin.app.vault.adapter.write(outputPath, applied.markdown);
   if (applied.usedCopyPath) {
-    new import_obsidian17.Notice(`\u5DF2\u6709\u624B\u5DE5 Release Notes \u4E14\u6CA1\u6709\u81EA\u52A8\u751F\u6210\u6807\u8BB0\uFF0C\u5DF2\u5199\u5165\u526F\u672C\uFF1A${outputPath}\uFF0C\u672A\u8986\u76D6\u539F\u6587\u3002`);
+    new import_obsidian19.Notice(`\u5DF2\u6709\u624B\u5DE5 Release Notes \u4E14\u6CA1\u6709\u81EA\u52A8\u751F\u6210\u6807\u8BB0\uFF0C\u5DF2\u5199\u5165\u526F\u672C\uFF1A${outputPath}\uFF0C\u672A\u8986\u76D6\u539F\u6587\u3002`);
   } else {
-    new import_obsidian17.Notice(`\u5DF2\u6574\u7406 Release Notes \u8349\u7A3F\uFF1A${outputPath}\uFF08\u7EB3\u5165 ${collected.included.length} \u6761\uFF0C\u8DF3\u8FC7 ${collected.skipped.length} \u6761\uFF09`);
+    new import_obsidian19.Notice(`\u5DF2\u6574\u7406 Release Notes \u8349\u7A3F\uFF1A${outputPath}\uFF08\u7EB3\u5165 ${collected.included.length} \u6761\uFF0C\u8DF3\u8FC7 ${collected.skipped.length} \u6761\uFF09`);
   }
   const file = plugin.app.vault.getAbstractFileByPath(outputPath);
-  if (file instanceof import_obsidian17.TFile) await plugin.app.workspace.getLeaf(true).openFile(file);
+  if (file instanceof import_obsidian19.TFile) await plugin.app.workspace.getLeaf(true).openFile(file);
   return outputPath;
 }
 function openCompileReleaseNotesModal(plugin) {
@@ -18435,195 +19040,6 @@ var MemoryBaselineStore = class {
 function metaOnly(snap) {
   const { content: _content, ...meta } = snap;
   return meta;
-}
-
-// src/plugin/deletion-commands.ts
-init_wiki_client();
-var import_obsidian19 = require("obsidian");
-
-// src/ui/deletion-preview-modal.ts
-var import_obsidian18 = require("obsidian");
-var DeletionPreviewModal = class extends import_obsidian18.Modal {
-  constructor(app, plan, onConfirm) {
-    super(app);
-    this.plan = plan;
-    this.onConfirm = onConfirm;
-    this.confirmed = false;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl("h3", { text: "\u5220\u9664\u9884\u89C8\uFF08\u56DE\u6536\uFF09" });
-    contentEl.createEl("p", {
-      cls: "wiki-sync-muted",
-      text: "drop \u53EA\u5220\u9664 Wiki.js \u8FDC\u7AEF\u9875\u9762\uFF0C\u4E0D\u4F1A\u5220\u9664\u672C\u5730\u6587\u4EF6\u3002\u786E\u8BA4\u524D\u8BF7\u6838\u5BF9 Page ID\u3001\u8DEF\u5F84\u4E0E\u7248\u672C\u3002"
-    });
-    const list2 = contentEl.createEl("ul");
-    const rows = [
-      ["\u672C\u5730\u6587\u4EF6", this.plan.localPath],
-      ["\u8FDC\u7AEF\u8DEF\u5F84", this.plan.remotePath],
-      ["Page ID", this.plan.remotePageId],
-      ["locale", this.plan.locale],
-      ["documentId", this.plan.documentId],
-      ["pageKey", this.plan.pageKey],
-      ["versionCode", this.plan.versionCode ?? "(\u65E0)"],
-      ["\u57FA\u7EBF Hash", this.plan.baselineRemoteHash ?? "(\u65E0)"],
-      ["\u5F53\u524D\u8FDC\u7AEF Hash", this.plan.observedRemoteHash ?? "(\u65E0)"],
-      ["\u72B6\u6001", this.plan.status]
-    ];
-    for (const [k, v] of rows) {
-      list2.createEl("li", { text: `${k}: ${v}` });
-    }
-    if (this.plan.message) contentEl.createEl("p", { text: this.plan.message });
-    new import_obsidian18.Setting(contentEl).addButton((btn) => {
-      btn.setButtonText("\u53D6\u6D88").onClick(() => this.close());
-    }).addButton((btn) => {
-      btn.setButtonText("\u786E\u8BA4\u5220\u9664\u8FDC\u7AEF").setWarning().setDisabled(!this.plan.selected || this.plan.status !== "pending-confirm").onClick(async () => {
-        if (this.confirmed) return;
-        this.confirmed = true;
-        try {
-          const result = await this.onConfirm();
-          if (!result) {
-            new import_obsidian18.Notice("\u5220\u9664\u672A\u6267\u884C");
-            return;
-          }
-          if (result.plan.status === "deleted" || result.plan.status === "already-absent") {
-            new import_obsidian18.Notice(result.plan.message || "\u8FDC\u7AEF\u5220\u9664\u5B8C\u6210\uFF1B\u672C\u5730\u6587\u4EF6\u5DF2\u4FDD\u7559");
-            this.close();
-          } else {
-            new import_obsidian18.Notice(result.lastError || result.plan.message || "\u5220\u9664\u5931\u8D25");
-            this.confirmed = false;
-          }
-        } catch (error) {
-          this.confirmed = false;
-          new import_obsidian18.Notice(error instanceof Error ? error.message : String(error));
-        }
-      });
-    });
-  }
-};
-
-// src/plugin/deletion-commands.ts
-async function openDeletionPreviewForActiveFile(plugin) {
-  const file = plugin.app.workspace.getActiveFile();
-  if (!file) {
-    new import_obsidian19.Notice("\u8BF7\u5148\u6253\u5F00\u8981\u56DE\u6536\u7684\u7B14\u8BB0");
-    return;
-  }
-  await openDeletionPreviewForPath(plugin, file.path);
-}
-async function openDeletionPreviewForPath(plugin, localPath) {
-  const file = plugin.app.vault.getAbstractFileByPath(localPath);
-  if (!(file instanceof import_obsidian19.TFile)) {
-    new import_obsidian19.Notice(`\u627E\u4E0D\u5230\u672C\u5730\u6587\u4EF6\uFF1A${localPath}`);
-    return;
-  }
-  const cache = plugin.app.metadataCache.getFileCache(file);
-  const fm = cache?.frontmatter ?? {};
-  const publish = readPluginPublishState(fm);
-  if (publish.conflict) {
-    new import_obsidian19.Notice(publish.message || "\u53D1\u5E03\u72B6\u6001\u51B2\u7A81");
-    return;
-  }
-  if (!isDropRequested(publish.state)) {
-    new import_obsidian19.Notice("\u5F53\u524D\u7B14\u8BB0\u672A\u6807\u8BB0 wiki.publishState/wikiPublishState \u4E3A drop");
-    return;
-  }
-  const siteId = plugin.settings.siteId;
-  if (!siteId) {
-    new import_obsidian19.Notice("\u8BF7\u5148\u914D\u7F6E siteId");
-    return;
-  }
-  const meta = migrateLegacyFrontmatter(fm);
-  const pageKey = meta.pageKey || `${meta.documentId || file.path}/${meta.versionCode || meta.version || "1"}/${meta.locale || plugin.settings.locale}`;
-  const key = documentSyncKey(siteId, pageKey, meta.locale || plugin.settings.locale || "en");
-  let state = plugin.documentSyncStates?.[key];
-  const push = plugin.records[localPath];
-  if (!state && push) {
-    state = {
-      siteId: push.siteId || siteId,
-      documentId: push.identity.documentId,
-      versionCode: normalizeVersionCode(push.identity.version) || push.identity.version,
-      locale: push.identity.locale || plugin.settings.locale || "en",
-      pageKey: push.identity.pageKey,
-      localPath: push.localPath,
-      remotePath: push.remotePath,
-      remotePageId: push.remotePageId,
-      baseHash: push.lastSyncedRemoteHash || push.lastSyncedLocalHash || "",
-      localHash: push.lastSyncedLocalHash,
-      remoteHash: push.observedRemoteHash || push.lastSyncedRemoteHash,
-      lastSyncedAt: push.lastSyncedAt,
-      lastDirection: "push",
-      conflictStatus: "none",
-      publishState: "drop"
-    };
-  }
-  if (!state) {
-    new import_obsidian19.Notice("\u6CA1\u6709\u7EDF\u4E00\u540C\u6B65\u72B6\u6001\u6216\u63A8\u9001\u8BB0\u5F55\uFF0C\u65E0\u6CD5\u5B89\u5168\u5220\u9664\u672A\u8BA4\u9886\u9875\u9762");
-    return;
-  }
-  const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
-  let observedRemoteHash;
-  let remoteVersionCode = null;
-  if (state.remotePageId) {
-    try {
-      const page = await client.getPage(state.siteId, state.remotePageId, {
-        locale: state.locale,
-        path: state.remotePath
-      });
-      const snap = remoteSnapshotFromPage(page);
-      observedRemoteHash = snap ? await hashRemoteSnapshot(snap) : void 0;
-      remoteVersionCode = extractRemoteVersionCode(page.content);
-    } catch (error) {
-      new import_obsidian19.Notice(`\u8BFB\u53D6\u8FDC\u7AEF\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
-  }
-  const plan = buildDeletionPlanItem({
-    state: { ...state, publishState: "drop" },
-    claimed: Boolean(state.remotePageId),
-    observedRemoteHash,
-    remoteVersionCode
-  });
-  const modal = new DeletionPreviewModal(plugin.app, plan, async () => {
-    if (plan.status !== "pending-confirm") return null;
-    const record = await executeDeletion({
-      plan,
-      client: {
-        deletePage: (sid, pid) => client.deletePage(sid, pid),
-        getPage: async (sid, pid) => {
-          try {
-            return await client.getPage(sid, pid);
-          } catch {
-            return null;
-          }
-        }
-      },
-      operatorLabel: "local-user"
-    });
-    if (!plugin.deletionRecords) plugin.deletionRecords = {};
-    plugin.deletionRecords[record.id] = record;
-    if (record.tombstone) {
-      if (!plugin.deletionTombstones) plugin.deletionTombstones = {};
-      plugin.deletionTombstones[tombstoneKey(record.tombstone.siteId, record.tombstone.remotePageId)] = record.tombstone;
-    }
-    if (plugin.documentSyncStates && state) {
-      const syncKey = documentSyncKey(state.siteId, state.pageKey, state.locale);
-      const current = plugin.documentSyncStates[syncKey];
-      if (current) {
-        current.publishState = "drop";
-        if (record.plan.status === "deleted" || record.plan.status === "already-absent") {
-          delete current.remotePageId;
-        }
-        current.lastError = record.lastError;
-        current.lastSyncedAt = Date.now();
-        current.lastDirection = "none";
-      }
-    }
-    await plugin.persist();
-    return record;
-  });
-  modal.open();
 }
 
 // src/main.ts
