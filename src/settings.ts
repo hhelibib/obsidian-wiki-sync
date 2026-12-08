@@ -11,6 +11,7 @@ import {
 import { WikiHttpError, WikiJsClient, siteLabel, type WikiSite } from "./api/wiki-client";
 import type WikiSyncPlugin from "./main";
 import type { WikiSyncSettings } from "./types";
+import { renderMappingSettingsPanel } from "./ui/mapping-settings";
 
 const RELOAD_SITES = "wiki-sync-reload-sites";
 
@@ -147,6 +148,8 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
         }
       }),
     );
+
+  renderMappingSettingsPanel(container, plugin);
 
   container.createEl("h3", { text: "Frontmatter" });
   container.createEl("pre", {

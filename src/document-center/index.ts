@@ -11,6 +11,14 @@ export {
 } from "./model";
 export { aggregateDocumentCenter, type DocumentCenterFile, type DocumentCenterInput } from "./aggregate";
 export {
+  diagnoseDocument,
+  formatDiagnosticsSummary,
+  type DocumentDiagnostic,
+  type DocumentDiagnosticCode,
+  type DocumentDiagnosticSeverity,
+  type DiagnoseDocumentInput,
+} from "./diagnostics";
+export {
   filterDocumentCenterRows,
   sortDocumentCenterRows,
   type DocumentCenterFilter,

@@ -31,5 +31,14 @@ export { unifiedToObsidian } from "./unified-to-obsidian";
 export {
   passthroughObsidianSyntax,
   convertObsidianSyntaxForWikiJs,
+  convertWikiJsSyntaxForObsidian,
 } from "./obsidian-syntax";
-export type { ObsidianSyntaxTransformResult } from "./obsidian-syntax";
+export type { ObsidianSyntaxTransformResult, ObsidianSyntaxOptions } from "./obsidian-syntax";
+
+export {
+  parseWikiLinkBody,
+  findWikiLinks,
+  isAttachmentTarget,
+  defaultRemoteHref,
+  type WikiLinkParse,
+} from "./markdown-links";

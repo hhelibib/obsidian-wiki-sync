@@ -1,3 +1,5 @@
+import type { DocumentDiagnostic } from "./diagnostics";
+
 export type DocumentCenterPushStatus =
   | "unmapped"
   | "new"
@@ -51,6 +53,10 @@ export interface DocumentCenterRow {
   pushRemoteHash?: string;
   pullLocalHash?: string;
   pullRemoteHash?: string;
+  /** ISSUE-090-052 structured diagnostics from core layers. */
+  diagnostics?: DocumentDiagnostic[];
+  /** Compact codes for table display (non-info). */
+  diagnosticsSummary?: string;
 }
 
 export type DocumentCenterPrimaryStatus = DocumentCenterPushStatus;
@@ -88,6 +94,8 @@ export interface DocumentCenterCounts {
   pendingReview: number;
   translationStale: number;
   unmanaged: number;
+  /** Rows with warn/error diagnostics. */
+  diagnosticIssues: number;
 }
 
 export function countDocumentCenterRows(rows: readonly DocumentCenterRow[]): DocumentCenterCounts {
@@ -103,5 +111,8 @@ export function countDocumentCenterRows(rows: readonly DocumentCenterRow[]): Doc
     pendingReview: rows.filter((row) => row.reviewStatus === "pending-review").length,
     translationStale: rows.filter((row) => row.translationStale).length,
     unmanaged: rows.filter((row) => row.pushStatus === "unmapped" && !row.remotePath).length,
+    diagnosticIssues: rows.filter((row) =>
+      (row.diagnostics ?? []).some((d) => d.severity === "warn" || d.severity === "error"),
+    ).length,
   };
 }

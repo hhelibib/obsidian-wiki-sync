@@ -204,6 +204,16 @@ rules:
 
 ## 版本与功能
 
+### 0.9.0
+
+- 映射 schema v2（多站点/多映射）与设置页映射管理 UI。
+- Frontmatter `wiki.*` 与用户属性分离；元数据块往返；Frontmatter 迁移预览。
+- 统一同步核心（身份 / VersionGate / Base / 冲突 / Orchestrator）；默认 `syncCoreMode: v2`，可回退 legacy。
+- Obsidian `[[wiki 链接]]` / `![[嵌入]]` → Wiki.js Markdown（详见 `docs/obsidian-syntax.md`）。
+- 管理中心增加映射与元数据诊断列。
+- 升级说明：`docs/upgrade-0.9.0.md`；变更记录：`CHANGELOG.md`。
+
+
 ### 0.8.0
 
 作者：ckfine。统一文档同步与冲突合并基础（设计 05 阶段一）：

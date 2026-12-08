@@ -1,0 +1,28 @@
+# Changelog
+
+## 0.9.0
+
+### Added
+
+- Mapping config schema v2: multi-site / multi-mapping PathMapper, validator, and v1→v2 migration helpers.
+- Mapping settings UI (schema v2): view/edit sites and mappings in plugin settings; save only when validation passes.
+- Frontmatter classifier, MetadataCodec (`obsidian-wiki-sync-metadata` block), and plugin property fill/migration preview.
+- UnifiedMarkdown transformers (Obsidian ↔ Wiki.js) with metadata round-trip.
+- Obsidian wiki-link / embed / attachment syntax conversion for Wiki.js (`[[...]]`, `![[...]]`); unsupported forms kept with diagnostics.
+- Document identity resolver, unified VersionGate, Base snapshot store, conflict analyzer, SyncOrchestrator.
+- Document center diagnostics column: mapping missing/ambiguous, legacy path mismatch, metadata block status, identity/version/base/conflict signals.
+- Upgrade guide: `docs/upgrade-0.9.0.md`.
+
+### Changed
+
+- Default `syncCoreMode` is `v2` (legacy fallback remains in settings).
+- Push/Pull content preparation shares v2 core-bridge when mode is v2.
+
+### Compatibility
+
+- Wiki.js live metadata-block verification remains blocked without a safe instance; see `docs/compatibility/wikijs-metadata-block.md`.
+- Obsidian syntax support matrix: `docs/obsidian-syntax.md`.
+
+### Upgrade
+
+See `docs/upgrade-0.9.0.md`. Backup vault and `.wiki-sync/config.yaml` before switching.

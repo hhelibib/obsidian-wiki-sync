@@ -1,9 +1,11 @@
 import { defaultMetadataCodec } from "../metadata/metadata-codec";
 import type { TransformResult, UnifiedMarkdown, WikiJsPagePayload } from "../types/document";
+import { convertObsidianSyntaxForWikiJs } from "./obsidian-syntax";
 
 /**
- * UnifiedMarkdown → Wiki.js page payload (ISSUE-090-032).
+ * UnifiedMarkdown → Wiki.js page payload (ISSUE-090-032 + 090-034).
  * Encodes Obsidian user properties into the machine metadata block.
+ * Converts Obsidian wiki-links/embeds before metadata encoding.
  * Plugin-private wiki fields are not placed into the user property payload.
  */
 export function unifiedToWikiJs(unified: UnifiedMarkdown): TransformResult<WikiJsPagePayload> {
@@ -28,12 +30,10 @@ export function unifiedToWikiJs(unified: UnifiedMarkdown): TransformResult<WikiJ
 
   // User properties only — never embed plugin wiki.* into metadata properties.
   const userProperties = { ...unified.frontmatter.obsidian };
-  // title is represented as wikiPage.title; keep in properties for round-trip fidelity
-  // (Obsidian title is a user/obsidian field and should survive Pull).
 
   const body = unified.body.replace(/^\r?\n/, "");
-  // Start from body without assuming a prior block; encode then replace for idempotency.
-  const withBlock = defaultMetadataCodec.replace(body, userProperties);
+  const syntax = convertObsidianSyntaxForWikiJs(body);
+  const withBlock = defaultMetadataCodec.replace(syntax.content, userProperties);
 
   // Ensure single block after replace
   const decoded = defaultMetadataCodec.decode(withBlock);
@@ -44,6 +44,7 @@ export function unifiedToWikiJs(unified: UnifiedMarkdown): TransformResult<WikiJ
       message: `metadata block status=${decoded.status}`,
       diagnostics: [
         ...unified.diagnostics,
+        ...syntax.diagnostics,
         ...decoded.diagnostics,
         { code: "metadata-block-error", message: `status=${decoded.status}` },
       ],
@@ -63,5 +64,9 @@ export function unifiedToWikiJs(unified: UnifiedMarkdown): TransformResult<WikiJ
     ...(unified.wikiPage.pageId ? { pageId: unified.wikiPage.pageId } : {}),
   };
 
-  return { ok: true, value: payload, diagnostics: [...unified.diagnostics] };
+  return {
+    ok: true,
+    value: payload,
+    diagnostics: [...unified.diagnostics, ...syntax.diagnostics],
+  };
 }

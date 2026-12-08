@@ -8,11 +8,14 @@ import type {
   DocumentCenterReviewStatus,
   DocumentCenterRow,
 } from "./model";
+import { diagnoseDocument, formatDiagnosticsSummary } from "./diagnostics";
 
 export interface DocumentCenterFile {
   localPath: string;
   title?: string;
   frontmatter?: Record<string, unknown>;
+  /** Optional full markdown for metadata-block diagnostics. */
+  markdown?: string;
 }
 
 export interface DocumentCenterInput {
@@ -23,6 +26,8 @@ export interface DocumentCenterInput {
   pullRecords?: Record<string, PullRecord>;
   reviewBatches?: ReviewBatch[];
   history?: SyncHistoryEntry[];
+  /** Optional Base presence by localPath (false → base-missing diagnostic). */
+  basePresence?: Record<string, boolean>;
 }
 
 interface ManifestHit {
@@ -156,19 +161,44 @@ export function aggregateDocumentCenter(input: DocumentCenterInput): DocumentCen
       (typeof file.frontmatter?.title === "string" && file.frontmatter.title.trim()) ||
       file.title ||
       titleFromPath(localPath);
+    const siteId = mapping?.siteId ?? record?.siteId ?? wikiField(file.frontmatter, "siteId");
+    const remotePath = mapping?.remotePath ?? record?.remotePath ?? manifest?.remotePath ?? fmPath;
+    const pushStatus = pushStatusFor(record, mapped, Boolean(mappingInvalid));
+    const pullStatus = pullStatusFor(pull);
+    const conflictPending = pushStatus === "conflict" || pullStatus === "conflict";
+    const mappingStatus =
+      mapping?.status === "conflict" || mapping?.status === "invalid"
+        ? mapping.status
+        : mapping || remotePath
+          ? "mapped"
+          : "unmapped";
+    const hasBase =
+      input.basePresence && Object.prototype.hasOwnProperty.call(input.basePresence, localPath)
+        ? input.basePresence[localPath]
+        : undefined;
+    const diagnostics = diagnoseDocument({
+      localPath,
+      frontmatter: file.frontmatter,
+      markdown: file.markdown,
+      siteId,
+      mappedRemotePath: remotePath,
+      mappingStatus,
+      hasBaseSnapshot: hasBase,
+      conflictPending,
+    });
     rows.push({
       localPath,
       title,
-      siteId: mapping?.siteId ?? record?.siteId ?? wikiField(file.frontmatter, "siteId"),
-      remotePath: mapping?.remotePath ?? record?.remotePath ?? manifest?.remotePath ?? fmPath,
+      siteId,
+      remotePath,
       locale: mapping?.locale ?? record?.identity.locale ?? manifest?.locale ?? wikiField(file.frontmatter, "locale"),
       mappingSource: mapping?.source ?? (fmPath ? "frontmatter" : record ? "record" : manifest ? "collection" : undefined),
       documentId: mapping?.documentId ?? record?.identity.documentId ?? manifest?.documentId,
       version: mapping?.version ?? record?.identity.version ?? manifest?.version,
       versionStatus: manifest?.versionStatus,
       pageKey: mapping?.pageKey ?? record?.identity.pageKey ?? manifest?.pageKey,
-      pushStatus: pushStatusFor(record, mapped, Boolean(mappingInvalid)),
-      pullStatus: pullStatusFor(pull),
+      pushStatus,
+      pullStatus,
       reviewStatus: reviewForPath(localPath, input.reviewBatches),
       translationStale: manifest?.translationStale ?? false,
       owner: manifest?.owner,
@@ -181,6 +211,8 @@ export function aggregateDocumentCenter(input: DocumentCenterInput): DocumentCen
       pushRemoteHash: record?.observedRemoteHash ?? record?.lastSyncedRemoteHash,
       pullLocalHash: pull?.lastPulledLocalHash,
       pullRemoteHash: pull?.observedRemoteHash ?? pull?.lastPulledRemoteHash,
+      diagnostics,
+      diagnosticsSummary: formatDiagnosticsSummary(diagnostics),
     });
   }
 

@@ -124,10 +124,10 @@ local
     expect(blocked.ok).toBe(false);
   });
 
-  it("P1 syntax transformer is a passthrough stub", () => {
-    const result = passthroughObsidianSyntax("See [[Page]] and ![[Embed]]");
-    expect(result.transformed).toBe(false);
-    expect(result.content).toContain("[[Page]]");
-    expect(result.diagnostics[0]?.code).toBe("syntax-passthrough");
+  it("P1 syntax transformer converts wiki-links (090-034)", () => {
+    const result = passthroughObsidianSyntax("See [[Page]] and ![[shot.png]]");
+    expect(result.transformed).toBe(true);
+    expect(result.content).toContain("[Page](/Page)");
+    expect(result.content).toContain("![shot.png](attachments/shot.png)");
   });
 });

@@ -29,7 +29,7 @@ import { historyLinesForPath, openDocumentCenterFile, openMappingConfig } from "
 import { DocumentConflictModal } from "./conflict-modal";
 import * as mergeCommands from "../plugin/merge-commands";
 import { describeDocumentCenterCounts } from "./document-filter-bar";
-import { documentCenterTargetLabel } from "./document-row";
+import { documentCenterDiagnosticsLabel, documentCenterTargetLabel } from "./document-row";
 
 export const DOCUMENT_CENTER_VIEW_TYPE = "wiki-sync-document-center-view";
 
@@ -475,7 +475,7 @@ export class DocumentCenterView extends ItemView {
 
     const table = scroller.createEl("table", { cls: "wiki-sync-doc-table" });
     const head = table.createEl("thead").createEl("tr");
-    for (const label of ["选", "文档", "目标", "文档集", "技术版本", "推送", "拉取", "审核", "翻译", "最近操作", "操作"]) {
+    for (const label of ["选", "文档", "目标", "文档集", "技术版本", "推送", "拉取", "审核", "翻译", "诊断", "最近操作", "操作"]) {
       head.createEl("th", { text: label });
     }
     const body = table.createEl("tbody");
@@ -495,7 +495,7 @@ export class DocumentCenterView extends ItemView {
       });
       const topPad = body.createEl("tr");
       const topCell = topPad.createEl("td");
-      topCell.colSpan = 11;
+      topCell.colSpan = 12;
       topCell.style.height = `${window.offset}px`;
       topCell.style.padding = "0";
       topCell.style.border = "none";
@@ -521,13 +521,18 @@ export class DocumentCenterView extends ItemView {
       tr.createEl("td", { text: row.pullStatus ?? "not-pulled" });
       tr.createEl("td", { text: row.reviewStatus ?? "none" });
       tr.createEl("td", { text: row.translationStale ? "源语言已更新/翻译过期" : "最新" });
+      const diagTd = tr.createEl("td");
+      diagTd.createEl("div", { text: documentCenterDiagnosticsLabel(row), cls: row.diagnosticsSummary ? "wiki-sync-error" : "wiki-sync-muted" });
+      if (row.diagnostics?.length) {
+        diagTd.title = row.diagnostics.map((d) => `${d.severity}: ${d.code} — ${d.message}`).join("\n");
+      }
       tr.createEl("td", { text: this.recentLabel(row) });
       this.renderRowActions(tr.createEl("td"), row);
     }
     if (useVirtual) {
       const bottomPad = body.createEl("tr");
       const bottomCell = bottomPad.createEl("td");
-      bottomCell.colSpan = 11;
+      bottomCell.colSpan = 12;
       const bottomHeight = Math.max(0, window.scrollHeight - window.offset - visibleRows.length * itemHeight);
       bottomCell.style.height = `${bottomHeight}px`;
       bottomCell.style.padding = "0";
@@ -552,6 +557,10 @@ export class DocumentCenterView extends ItemView {
       card.createEl("div", { text: documentCenterTargetLabel(row) });
       card.createEl("div", {
         text: `推送 ${row.pushStatus}  ·  拉取 ${row.pullStatus ?? "not-pulled"}  ·  审核 ${row.reviewStatus ?? "none"}  ·  翻译 ${row.translationStale ? "过期" : "最新"}`,
+      });
+      card.createEl("div", {
+        cls: row.diagnosticsSummary ? "wiki-sync-error" : "wiki-sync-muted",
+        text: `诊断：${documentCenterDiagnosticsLabel(row)}`,
       });
       this.renderRowActions(card.createDiv({ cls: "wiki-sync-actions" }), row);
     }
