@@ -4,6 +4,9 @@ import { WikiHttpError, WikiJsClient, type PageWrite, type WikiPage, type WikiSi
 import { publicPagePath, resolveWikiLocale } from "../content/locale";
 import { normalizeVersionCode } from "../documents/version-code";
 import { guardPushVersion, normalizeSyncCoreMode, pathMapperFromV1Config, prepareV2PushContent, useV2SyncCore } from "./core-bridge";
+import { listMappedMarkdownFiles, loadLivePathMapper, pushOneViaOrchestrator, shouldUseLiveOrchestrator } from "./live-v2-sync";
+import type { MemoryBaseSnapshotStore } from "../storage/base-snapshot-store";
+import { isMappingError } from "../types/mapping-v2";
 import { isDropRequested, readPluginPublishState } from "../documents/publish-state";
 import { extractRemoteVersionCode, extractRemoteIdentityMeta, embedVersionMetadata } from "../deletion";
 import { publishBlockedReason, transformMarkdown } from "../content/markdown";
@@ -47,6 +50,8 @@ export interface SyncStore {
   persist(): Promise<void>;
   documentSyncStates?: Record<string, DocumentSyncState>;
   baselineStore?: MemoryBaselineStore;
+  /** 0.9 unified Base store for SyncOrchestrator live path. */
+  v2BaseStore?: MemoryBaseSnapshotStore;
 }
 
 export interface SyncFilesOptions {
@@ -77,6 +82,39 @@ export async function syncFiles(
     locale: settings.locale,
   });
   const items: SyncItemResult[] = [];
+
+  // Default production path (0.9.0): SyncOrchestrator + PathMapper + unified Base/Conflict.
+  if (shouldUseLiveOrchestrator(settings) && store.v2BaseStore) {
+    const mapperLoad = await loadLivePathMapper(app, settings);
+    if ("error" in mapperLoad) {
+      items.push({ localPath: "", action: "error", message: `PathMapper: ${mapperLoad.error}` });
+      return buildSyncReport(startedAt, 0, items);
+    }
+    const siteId = (settings.siteId || "current").trim() || "current";
+    const client = new WikiJsClient(settings.baseUrl, settings.apiToken);
+    const host = {
+      app,
+      settings,
+      persist: () => store.persist(),
+      v2BaseStore: store.v2BaseStore,
+    };
+    const candidates = files.length ? files : listMappedMarkdownFiles(app, mapperLoad.mapper, siteId);
+    const mapped = candidates.filter((f) => !isMappingError(mapperLoad.mapper.resolveLocal(f.path, siteId)));
+    for (const file of mapped) {
+      items.push(
+        await pushOneViaOrchestrator({
+          host,
+          file,
+          mapper: mapperLoad.mapper,
+          client,
+          siteId,
+        }),
+      );
+      if (options?.failFast && items[items.length - 1]?.action === "error") break;
+    }
+    const ignored = Math.max(0, candidates.length - mapped.length);
+    return buildSyncReport(startedAt, ignored, items);
+  }
 
   const notes: Array<{
     file: TFile;

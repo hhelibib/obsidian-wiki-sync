@@ -151,6 +151,23 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
 
   renderMappingSettingsPanel(container, plugin);
 
+  new Setting(container)
+    .setName("Frontmatter 迁移")
+    .setDesc("预览旧 wikiPath/wikiTitle 与映射差异；冲突需确认。默认不删除旧字段。")
+    .addButton((b) =>
+      b.setButtonText("打开预览").onClick(() => {
+        void import("./plugin/migration-commands").then((m) => m.openFrontmatterMigration(plugin));
+      }),
+    );
+  new Setting(container)
+    .setName("回滚映射配置")
+    .setDesc("从 .wiki-sync/mapping-migration-snapshot.json 恢复上次迁移前的 YAML。")
+    .addButton((b) =>
+      b.setButtonText("回滚").setWarning().onClick(() => {
+        void import("./plugin/migration-commands").then((m) => m.rollbackMappingConfig(plugin));
+      }),
+    );
+
   container.createEl("h3", { text: "Frontmatter" });
   container.createEl("pre", {
     text: [

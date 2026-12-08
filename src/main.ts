@@ -21,6 +21,8 @@ import * as releaseDocsCommands from "./plugin/release-docs-commands";
 import { buildDiagnosticExport, renderDiagnosticMarkdown } from "./plugin/diagnostics";
 import type { WikiSyncHost } from "./plugin/host";
 import { MemoryBaselineStore } from "./sync/baseline";
+import { MemoryBaseSnapshotStore } from "./storage/base-snapshot-store";
+import { openFrontmatterMigration, rollbackMappingConfig } from "./plugin/migration-commands";
 import type { DocumentSyncState } from "./sync/state";
 import { migrateDocumentSyncKeyMap, migrateToDocumentSyncStates } from "./sync/state";
 import * as deletionCommands from "./plugin/deletion-commands";
@@ -38,6 +40,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
   pullRecords: Record<string, PullRecord> = {};
   documentSyncStates: Record<string, DocumentSyncState> = {};
   baselineStore = new MemoryBaselineStore();
+  v2BaseStore = new MemoryBaseSnapshotStore();
   deletionRecords: Record<string, import("./deletion").DeletionRecord> = {};
   deletionTombstones: Record<string, import("./deletion").DeletionTombstone> = {};
   lastPullPlan: PullPlan | null = null;
@@ -57,6 +60,17 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     await this.loadStoredData();
     try {
       this.addSettingTab(new WikiSyncSettingTab(this.app, this));
+
+    this.addCommand({
+      id: "wiki-sync-frontmatter-migration",
+      name: "Frontmatter 迁移预览与确认",
+      callback: () => void openFrontmatterMigration(this),
+    });
+    this.addCommand({
+      id: "wiki-sync-rollback-mapping-config",
+      name: "回滚映射配置迁移快照",
+      callback: () => void rollbackMappingConfig(this),
+    });
     } catch (error) {
       console.error("Wiki Sync failed to register settings", error);
       new Notice(`Wiki Sync 设置页注册失败：${error instanceof Error ? error.message : String(error)}`, 0);
@@ -203,6 +217,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
       );
     }
     this.baselineStore.load(migrated.data.baselineSnapshots as any);
+    this.v2BaseStore = new MemoryBaseSnapshotStore(this.baselineStore);
     this.deletionRecords = migrated.data.deletionRecords ?? {};
     this.deletionTombstones = migrated.data.deletionTombstones ?? {};
     const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };

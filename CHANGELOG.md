@@ -2,6 +2,15 @@
 
 ## 0.9.0
 
+### Aligned (strict doc path)
+
+- Default Push/Pull use **SyncOrchestrator** (PathMapper, Identity, VersionGate, ConflictAnalyzer, BaseSnapshotStore, documentId lock) via `live-v2-sync`; `syncCoreMode: legacy` remains available.
+- Pull path `wikiJs → Unified → Obsidian`; duplicated/invalid/unsupported metadata blocks do not overwrite local notes.
+- Frontmatter migration Modal/command; mapping config store with migration snapshot rollback.
+- Document center diagnostics receive markdown/basePresence context.
+- Integration tests for orchestrator push/pull pipeline; Wiki.js live verify still formally blocked without safe token access.
+
+
 ### Added
 
 - Mapping config schema v2: multi-site / multi-mapping PathMapper, validator, and v1→v2 migration helpers.

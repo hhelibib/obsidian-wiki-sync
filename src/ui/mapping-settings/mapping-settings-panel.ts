@@ -4,6 +4,7 @@
 import { Notice, Setting, TFile, type App } from "obsidian";
 import type { MappingConfigV2 } from "../../types/mapping-v2";
 import { MAPPING_CONFIG_PATHS } from "../../mapping/vault";
+import { MappingConfigStore } from "../../storage/mapping-config-store";
 import {
   addMapping,
   addSite,
@@ -275,15 +276,39 @@ export function renderMappingSettingsPanel(container: HTMLElement, host: Mapping
             return;
           }
           try {
-            const existing = host.app.vault.getAbstractFileByPath(configPath);
-            if (existing instanceof TFile) {
-              await host.app.vault.modify(existing, serialized.yaml);
-            } else {
-              const folder = configPath.split("/").slice(0, -1).join("/");
-              if (folder && !host.app.vault.getAbstractFileByPath(folder)) {
-                await host.app.vault.createFolder(folder);
-              }
-              await host.app.vault.create(configPath, serialized.yaml);
+            const store = new MappingConfigStore(
+              {
+                exists: async (path) => Boolean(host.app.vault.getAbstractFileByPath(path)),
+                read: async (path) => {
+                  const f = host.app.vault.getAbstractFileByPath(path);
+                  if (!(f instanceof TFile)) throw new Error(`missing ${path}`);
+                  return host.app.vault.read(f);
+                },
+                write: async (path, text) => {
+                  const f = host.app.vault.getAbstractFileByPath(path);
+                  if (f instanceof TFile) {
+                    await host.app.vault.modify(f, text);
+                    return;
+                  }
+                  const folder = path.split("/").slice(0, -1).join("/");
+                  if (folder && !host.app.vault.getAbstractFileByPath(folder)) {
+                    await host.app.vault.createFolder(folder);
+                  }
+                  await host.app.vault.create(path, text);
+                },
+              },
+              {
+                siteName: host.settings.siteId,
+                baseUrl: host.settings.baseUrl,
+                defaultSiteId: host.settings.siteId,
+              },
+            );
+            await store.load();
+            const saved = await store.save(draft);
+            if (!saved.ok) {
+              new Notice(`无法保存：${saved.error}`);
+              refreshIssues();
+              return;
             }
             dirty = false;
             statusEl.setText(`已保存：${configPath}`);

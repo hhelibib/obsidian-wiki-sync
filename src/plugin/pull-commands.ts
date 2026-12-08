@@ -1,6 +1,7 @@
 import { Notice, TFile, TFolder, type App } from "obsidian";
 import { WikiJsClient } from "../api/wiki-client";
 import { buildPullPlan, executePullPlan, itemKey } from "../pull/engine";
+import { executePullPlanPreferV2 } from "../pull/v2-execute";
 import { findLocalPathCollisions } from "../sync/unified-bridge";
 import type { PullVault } from "../pull/vault";
 import type { PullPlan, PullRequest } from "../types/pull";
@@ -81,7 +82,7 @@ async function executeChosen(
     const client = new WikiJsClient(plugin.settings.baseUrl, plugin.settings.apiToken);
     const states = (plugin as any).documentSyncStates as Record<string, import("../sync/state").DocumentSyncState> | undefined;
     const baselines = (plugin as any).baselineStore;
-    const report = await executePullPlan({
+    const report = await executePullPlanPreferV2({
       plan: scoped,
       contents: plugin.lastPullContents ?? new Map(),
       vault: obsPullVault(plugin.app),
@@ -90,6 +91,8 @@ async function executeChosen(
       client,
       documentSyncStates: states,
       baselineStore: baselines,
+      settings: plugin.settings,
+      host: { app: plugin.app, settings: plugin.settings, persist: () => plugin.persist(), v2BaseStore: (plugin as any).v2BaseStore },
     });
     plugin.lastPullReport = report;
     if (states) {

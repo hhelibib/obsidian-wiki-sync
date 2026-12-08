@@ -20,7 +20,21 @@ export function planSyncPipeline(input: {
   conflict?: ConflictAnalyzeInput;
 }): SyncPipelineContext & { blocked: boolean; blockReason?: string } {
   const identity = resolveDocumentIdentity(input.identity);
-  if (identity.status === "ambiguous" || identity.status === "conflict" || identity.status === "unclaimed") {
+  if (identity.status === "ambiguous" || identity.status === "conflict") {
+    return {
+      identity,
+      versionGate: {
+        ok: false,
+        code: "claim-required",
+        message: identity.message,
+        direction: input.version.direction,
+      },
+      blocked: true,
+      blockReason: identity.message,
+    };
+  }
+  // Pull must not auto-claim path-only pages. Push may continue after minting documentId upstream.
+  if (identity.status === "unclaimed" && input.version.direction === "pull") {
     return {
       identity,
       versionGate: {

@@ -8,6 +8,7 @@ import type { SyncPlan } from "../sync/sync-plan";
 import type { PullPlan, PullRecord, PullReport } from "../types/pull";
 import type { DocumentSyncState } from "../sync/state";
 import type { MemoryBaselineStore } from "../sync/baseline";
+import type { MemoryBaseSnapshotStore } from "../storage/base-snapshot-store";
 
 /**
  * Stable in-plugin host surface used by command modules.
@@ -27,6 +28,7 @@ export interface WikiSyncHost {
   pullRecords: Record<string, PullRecord>;
   documentSyncStates: Record<string, DocumentSyncState>;
   baselineStore: MemoryBaselineStore;
+  v2BaseStore: MemoryBaseSnapshotStore;
   lastPullPlan: PullPlan | null;
   lastPullReport: PullReport | null;
   lastPullContents: Map<string, string> | null;

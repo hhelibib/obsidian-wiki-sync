@@ -227,6 +227,9 @@ export async function publishDocumentVersion(plugin: WikiSyncHost,
       const report = await syncFiles(plugin.app, plugin.settings, {
         records: plugin.records,
         assets: plugin.assets,
+        documentSyncStates: (plugin as any).documentSyncStates,
+        baselineStore: (plugin as any).baselineStore,
+        v2BaseStore: (plugin as any).v2BaseStore,
         persist: () => plugin.persist(),
       }, files, {
         mappingConfig: mapping.config,

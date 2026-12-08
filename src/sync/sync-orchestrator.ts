@@ -30,6 +30,8 @@ export interface OrchestratorPushRequest {
   remoteVersion?: string | null;
   remoteExists?: boolean;
   remotePageId?: string;
+  /** When remote exists, provide content so ConflictAnalyzer can run against Base. */
+  remoteContent?: string;
   writeRemote: (payload: {
     title: string;
     path: string;
@@ -73,8 +75,8 @@ export interface OrchestratorResult {
 
 /**
  * Unified sync orchestrator (ISSUE-090-044).
- * Legacy Push/Pull executors remain the live main path; this API is the 0.9 core
- * for progressive adoption and unit tests with injected writers.
+ * Default live Push/Pull path when syncCoreMode === "v2" (see live-v2-sync.ts).
+ * Legacy executors remain available when syncCoreMode === "legacy".
  */
 export async function runSyncOrchestrator(
   adapters: SyncOrchestratorAdapters,
@@ -106,6 +108,57 @@ async function runPush(
     return { ok: false, direction: "push", message: wiki.message, fullySucceeded: false };
   }
 
+  const normalizedForHash = wiki.value.content;
+  const localHash = await hash(normalizedForHash);
+  const documentId = unified.frontmatter.wiki.documentId || "";
+  const baseSnap = documentId
+    ? adapters.baseStore.getLatest({
+        siteId: request.siteId,
+        documentId,
+        pageKey: unified.resolvedPath.pageKey,
+        locale: unified.resolvedPath.locale,
+        versionCode: unified.frontmatter.wiki.versionCode,
+      })
+    : undefined;
+
+  let conflictInput: Parameters<typeof planSyncPipeline>[0]["conflict"];
+  if (request.remoteExists && request.remoteContent != null) {
+    const remoteHash = await hash(request.remoteContent);
+    const remoteClassified = classifyFrontmatter(request.remoteContent);
+    const localHashStr = typeof localHash === "string" ? localHash : await localHash;
+    const remoteHashStr = typeof remoteHash === "string" ? remoteHash : await remoteHash;
+    conflictInput = {
+      base: baseSnap
+        ? {
+            contentHash: baseSnap.contentHash,
+            normalizedContent: baseSnap.normalizedContent,
+            pluginProperties: baseSnap.pluginProperties,
+            obsidianProperties: baseSnap.obsidianProperties,
+            wikiPageFields: baseSnap.wikiPageFields,
+          }
+        : undefined,
+      local: {
+        contentHash: localHashStr,
+        normalizedContent: normalizedForHash,
+        pluginProperties: unified.frontmatter.wiki,
+        obsidianProperties: unified.frontmatter.obsidian,
+        wikiPageFields: unified.wikiPage,
+      },
+      remote: {
+        contentHash: remoteHashStr,
+        normalizedContent: request.remoteContent,
+        pluginProperties: remoteClassified.wiki,
+        obsidianProperties: remoteClassified.obsidian,
+        wikiPageFields: {
+          title: unified.wikiPage.title,
+          path: unified.resolvedPath.remotePath,
+          locale: unified.resolvedPath.locale,
+          pageId: request.remotePageId,
+        },
+      },
+    };
+  }
+
   const plan = planSyncPipeline({
     identity: {
       siteId: request.siteId,
@@ -129,6 +182,7 @@ async function runPush(
         locale: unified.resolvedPath.locale,
       },
     },
+    conflict: conflictInput,
   });
 
   if (plan.blocked) {
@@ -137,13 +191,14 @@ async function runPush(
       direction: "push",
       identity: plan.identity,
       versionGate: plan.versionGate,
+      conflict: plan.conflict,
       message: plan.blockReason || "blocked",
       fullySucceeded: false,
     };
   }
 
-  const normalizedContent = wiki.value.content;
-  const contentHash = await hash(normalizedContent);
+  const normalizedContent = normalizedForHash;
+  const contentHash = typeof localHash === "string" ? localHash : await localHash;
   const lockKey = unified.frontmatter.wiki.documentId || request.remotePageId || wiki.value.path;
 
   const transaction = await runSyncCommitTransaction({
@@ -183,6 +238,7 @@ async function runPush(
     direction: "push",
     identity: plan.identity,
     versionGate: plan.versionGate,
+    conflict: plan.conflict,
     transaction,
     message: transaction.fullySucceeded ? "push committed" : transaction.error || "push failed",
     fullySucceeded: transaction.fullySucceeded,

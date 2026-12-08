@@ -71,13 +71,27 @@ export class DocumentCenterView extends ItemView {
   }
 
   async refreshLocalIndex(): Promise<void> {
-    const files = this.plugin.app.vault.getMarkdownFiles().map((file) => {
+    const files: Array<{ localPath: string; title: string; frontmatter: Record<string, unknown>; markdown?: string }> = [];
+    for (const file of this.plugin.app.vault.getMarkdownFiles()) {
       const cache = this.plugin.app.metadataCache.getFileCache(file);
       const frontmatter = (cache?.frontmatter ?? {}) as Record<string, unknown>;
       const title = typeof frontmatter.title === "string" ? frontmatter.title : file.basename;
-      return { localPath: file.path, title, frontmatter };
-    });
+      let markdown: string | undefined;
+      try {
+        markdown = await this.plugin.app.vault.cachedRead(file);
+      } catch {
+        markdown = undefined;
+      }
+      files.push({ localPath: file.path, title, frontmatter, markdown });
+    }
     const mappingRows = await this.loadLocalMappingRows(files);
+    const basePresence: Record<string, boolean> = {};
+    for (const f of files) {
+      const states = this.plugin.documentSyncStates ?? {};
+      basePresence[f.localPath] = Object.values(states).some(
+        (s) => (s.localPath || "").replace(/\\/g, "/") === f.localPath.replace(/\\/g, "/"),
+      );
+    }
     this.rows = aggregateDocumentCenter({
       files,
       mappingRows,
@@ -86,6 +100,7 @@ export class DocumentCenterView extends ItemView {
       pullRecords: this.plugin.pullRecords,
       reviewBatches: this.plugin.reviewBatches,
       history: this.plugin.syncHistory,
+      basePresence,
     });
     this.render();
   }
@@ -101,7 +116,7 @@ export class DocumentCenterView extends ItemView {
       await this.refreshLocalIndex();
       return;
     }
-    const files: Array<{ localPath: string; title: string; frontmatter: Record<string, unknown> }> = [];
+    const files: Array<{ localPath: string; title: string; frontmatter: Record<string, unknown>; markdown?: string }> = [];
     for (const path of changed) {
       if (removed.includes(path)) continue;
       const file = this.plugin.app.vault.getAbstractFileByPath(path);
@@ -109,7 +124,7 @@ export class DocumentCenterView extends ItemView {
       const cache = this.plugin.app.metadataCache.getFileCache(file);
       const frontmatter = (cache?.frontmatter ?? {}) as Record<string, unknown>;
       const title = typeof frontmatter.title === "string" ? frontmatter.title : file.basename;
-      files.push({ localPath: file.path, title, frontmatter });
+      files.push({ localPath: file.path, title, frontmatter, markdown: await this.plugin.app.vault.cachedRead(file) });
     }
     const mappingRows = files.length ? await this.loadLocalMappingRows(files) : [];
     const updated = files.length
@@ -121,6 +136,7 @@ export class DocumentCenterView extends ItemView {
           pullRecords: this.plugin.pullRecords,
           reviewBatches: this.plugin.reviewBatches,
           history: this.plugin.syncHistory,
+          basePresence: Object.fromEntries(files.map((f) => [f.localPath, false])),
         })
       : [];
     this.rows = mergeDocumentCenterIndex(this.rows, updated, removed);
