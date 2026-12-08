@@ -84,3 +84,15 @@ export type {
   WikiPageFields,
   WikiPluginProperties,
 } from "./metadata";
+
+export type {
+  ObsidianNotePayload,
+  TransformErr,
+  TransformOk,
+  TransformResult,
+  TransformerDiagnostic,
+  TransformerDiagnosticCode,
+  UnifiedMarkdown,
+  UnifiedSourceFormat,
+  WikiJsPagePayload,
+} from "./document";
