@@ -12,6 +12,11 @@ import type { ConflictAnalysis } from "./conflict-model";
 import { planSyncPipeline } from "./sync-pipeline";
 import { runSyncCommitTransaction, type SyncTransactionResult } from "./sync-transaction";
 import type { UnifiedVersionGateResult } from "./version-gate";
+import type { SyncErrorCode } from "../types/error-codes";
+import {
+  inferSyncErrorCodeFromMessage,
+  mapVersionGateToSyncErrorCode,
+} from "../types/error-codes";
 
 export type OrchestratorDirection = "push" | "pull";
 
@@ -71,6 +76,8 @@ export interface OrchestratorResult {
   transaction?: SyncTransactionResult;
   message: string;
   fullySucceeded: boolean;
+  /** 07 §11 code when the run did not fully succeed. */
+  code?: SyncErrorCode;
 }
 
 /**
@@ -78,6 +85,27 @@ export interface OrchestratorResult {
  * Default live Push/Pull path when syncCoreMode === "v2" (see live-v2-sync.ts).
  * Legacy executors remain available when syncCoreMode === "legacy".
  */
+
+function resolveOrchestratorFailureCode(result: {
+  versionGate?: UnifiedVersionGateResult;
+  conflict?: ConflictAnalysis;
+  transaction?: SyncTransactionResult;
+  message: string;
+  fullySucceeded: boolean;
+}): SyncErrorCode | undefined {
+  if (result.fullySucceeded) return undefined;
+  if (result.versionGate && result.versionGate.ok === false) {
+    return mapVersionGateToSyncErrorCode(result.versionGate.code);
+  }
+  if (result.conflict && !result.conflict.canAutoApply) {
+    return "CONFLICT_REQUIRES_RESOLUTION";
+  }
+  if (result.transaction && !result.transaction.fullySucceeded) {
+    return "SYNC_COMMIT_PARTIAL";
+  }
+  return inferSyncErrorCodeFromMessage(result.message);
+}
+
 export async function runSyncOrchestrator(
   adapters: SyncOrchestratorAdapters,
   request: OrchestratorRequest,
@@ -100,12 +128,24 @@ async function runPush(
     locale: request.locale,
   });
   if (!unifiedResult.ok) {
-    return { ok: false, direction: "push", message: unifiedResult.message, fullySucceeded: false };
+    return {
+      ok: false,
+      direction: "push",
+      message: unifiedResult.message,
+      fullySucceeded: false,
+      code: inferSyncErrorCodeFromMessage(unifiedResult.message) ?? "FRONTMATTER_INVALID",
+    };
   }
   const unified = unifiedResult.value;
   const wiki = unifiedToWikiJs(unified);
   if (!wiki.ok) {
-    return { ok: false, direction: "push", message: wiki.message, fullySucceeded: false };
+    return {
+      ok: false,
+      direction: "push",
+      message: wiki.message,
+      fullySucceeded: false,
+      code: inferSyncErrorCodeFromMessage(wiki.message) ?? "FRONTMATTER_INVALID",
+    };
   }
 
   const normalizedForHash = wiki.value.content;
@@ -186,14 +226,18 @@ async function runPush(
   });
 
   if (plan.blocked) {
-    return {
-      ok: false,
-      direction: "push",
+    const blocked = {
+      ok: false as const,
+      direction: "push" as const,
       identity: plan.identity,
       versionGate: plan.versionGate,
       conflict: plan.conflict,
       message: plan.blockReason || "blocked",
       fullySucceeded: false,
+    };
+    return {
+      ...blocked,
+      code: resolveOrchestratorFailureCode(blocked),
     };
   }
 
@@ -233,15 +277,19 @@ async function runPush(
     }),
   });
 
-  return {
+    const pushResult = {
     ok: transaction.fullySucceeded,
-    direction: "push",
+    direction: "push" as const,
     identity: plan.identity,
     versionGate: plan.versionGate,
     conflict: plan.conflict,
     transaction,
     message: transaction.fullySucceeded ? "push committed" : transaction.error || "push failed",
     fullySucceeded: transaction.fullySucceeded,
+  };
+  return {
+    ...pushResult,
+    code: resolveOrchestratorFailureCode(pushResult),
   };
 }
 
@@ -267,12 +315,19 @@ async function runPull(
       direction: "pull",
       message: unifiedResult.message,
       fullySucceeded: false,
+      code: inferSyncErrorCodeFromMessage(unifiedResult.message) ?? "METADATA_PARSE_ERROR",
     };
   }
   const unified = unifiedResult.value;
   const note = unifiedToObsidian(unified);
   if (!note.ok) {
-    return { ok: false, direction: "pull", message: note.message, fullySucceeded: false };
+    return {
+      ok: false,
+      direction: "pull",
+      message: note.message,
+      fullySucceeded: false,
+      code: inferSyncErrorCodeFromMessage(note.message) ?? "FRONTMATTER_INVALID",
+    };
   }
 
   const existing = request.existingLocalMarkdown
@@ -309,13 +364,18 @@ async function runPull(
   });
 
   if (plan.blocked) {
-    return {
-      ok: false,
-      direction: "pull",
+    const blocked = {
+      ok: false as const,
+      direction: "pull" as const,
       identity: plan.identity,
       versionGate: plan.versionGate,
+      conflict: plan.conflict,
       message: plan.blockReason || "blocked",
       fullySucceeded: false,
+    };
+    return {
+      ...blocked,
+      code: resolveOrchestratorFailureCode(blocked),
     };
   }
 
@@ -347,13 +407,17 @@ async function runPull(
     }),
   });
 
-  return {
+    const pullResult = {
     ok: transaction.fullySucceeded,
-    direction: "pull",
+    direction: "pull" as const,
     identity: plan.identity,
     versionGate: plan.versionGate,
     transaction,
     message: transaction.fullySucceeded ? "pull committed" : transaction.error || "pull failed",
     fullySucceeded: transaction.fullySucceeded,
+  };
+  return {
+    ...pullResult,
+    code: resolveOrchestratorFailureCode(pullResult),
   };
 }

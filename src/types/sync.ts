@@ -1,3 +1,4 @@
+import type { SyncErrorCode } from "./error-codes";
 import type { SyncOperator } from "./collaboration";
 
 import type { DocumentIdentity } from "./identity";
@@ -72,6 +73,8 @@ export interface SyncItemResult {
   wikiPath?: string;
   action: SyncResultAction;
   message?: string;
+  /** 07 §11 structured code on v2 failure paths (message kept for UI). */
+  code?: SyncErrorCode;
 }
 
 export type OperatorSource = "whoami" | "none";

@@ -96,3 +96,11 @@ export type {
   UnifiedSourceFormat,
   WikiJsPagePayload,
 } from "./document";
+
+export type { SyncErrorCode, StructuredSyncError } from "./error-codes";
+export {
+  mapMappingErrorToSyncErrorCode,
+  mapVersionGateToSyncErrorCode,
+  inferSyncErrorCodeFromMessage,
+  structuredError,
+} from "./error-codes";

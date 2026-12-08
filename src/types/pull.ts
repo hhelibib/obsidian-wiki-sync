@@ -1,3 +1,4 @@
+import type { SyncErrorCode } from "./error-codes";
 export type LocaleLayout = "folder" | "suffix" | "single";
 
 export type PullRecordStatus = "pulled" | "local-changed" | "remote-changed" | "conflict" | "remote-missing" | "error";
@@ -73,6 +74,8 @@ export interface PullItemResult {
   remotePath?: string;
   action: "created" | "updated" | "skipped" | "conflict" | "kept" | "copied" | "remote-missing" | "error";
   message?: string;
+  /** 07 §11 structured code on v2 failure paths. */
+  code?: SyncErrorCode;
 }
 
 export interface PullReport {

@@ -77,3 +77,10 @@ E0 盘点（本文）�?E1 mapping v2 + PathMapper �?E2 metadata �?E3 transfor
 - 配置落盘结论（维持）�?  - 共享映射：`.wiki-sync/config.yaml`（vault�?  - 设备私有：`data.json`（records / baselines / documentSyncStates�?  - 迁移快照：`.wiki-sync/mapping-migration-snapshot.json`
 - 默认生产路径：`syncCoreMode=v2` �?`live-v2-sync` �?`runSyncOrchestrator`
 - Wiki.js 元数据实例验证：�?`docs/compatibility/wikijs-metadata-block.md`（无密钥前提下的正式阻塞说明�?
+
+## HEAD 进展（附件 + 错误码 + 090-053 mock）
+
+- 分支：`feat/plan-07-0.9.0`
+- 本轮：v2 Push 接通 vault 附件上传（`src/sync/live-v2-assets.ts`）；`SyncErrorCode` 接入 orchestrator / live-v2 / PullItemResult；090-053 集成回归扩测（本地 mock）。
+- 真实 Wiki.js 实例验证（090-002）：**仍正式阻塞**（无密钥、不伪造）。
+- 未 push。

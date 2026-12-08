@@ -92,7 +92,7 @@ async function executeChosen(
       documentSyncStates: states,
       baselineStore: baselines,
       settings: plugin.settings,
-      host: { app: plugin.app, settings: plugin.settings, persist: () => plugin.persist(), v2BaseStore: (plugin as any).v2BaseStore },
+      host: { app: plugin.app, settings: plugin.settings, persist: () => plugin.persist(), v2BaseStore: (plugin as any).v2BaseStore, assets: plugin.assets },
     });
     plugin.lastPullReport = report;
     if (states) {

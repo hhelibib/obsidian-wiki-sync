@@ -97,6 +97,7 @@ export async function syncFiles(
       settings,
       persist: () => store.persist(),
       v2BaseStore: store.v2BaseStore,
+      assets: store.assets,
     };
     const candidates = files.length ? files : listMappedMarkdownFiles(app, mapperLoad.mapper, siteId);
     const mapped = candidates.filter((f) => !isMappingError(mapperLoad.mapper.resolveLocal(f.path, siteId)));

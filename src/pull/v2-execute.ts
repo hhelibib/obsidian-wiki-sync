@@ -99,6 +99,7 @@ export async function executePullPlanPreferV2(
       remotePath: item.remotePath,
       action: pulled.ok ? (item.action === "create-local" ? "created" : "updated") : "error",
       message: pulled.message,
+      code: pulled.ok ? undefined : pulled.result.code,
     });
   }
 

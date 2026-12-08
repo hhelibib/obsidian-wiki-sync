@@ -9,7 +9,6 @@ import { ConfigPathMapper, type PathMapper } from "../mapping/path-mapper";
 import { ensureMappingConfigV2FromYaml, migrateMappingConfigToV2 } from "../mapping/mapping-migration";
 import { parseMappingConfig } from "../mapping/config";
 import { loadVaultMappingConfig, applyMappingDefaults } from "../mapping/vault";
-import { applyPluginPropertyFill, planPluginPropertyFillFromMarkdown } from "../metadata/metadata-migration";
 import { classifyFrontmatter } from "../metadata/frontmatter-parser";
 import { decodeMetadataBlock } from "../metadata/metadata-codec";
 import { MemoryBaseSnapshotStore } from "../storage/base-snapshot-store";
@@ -20,13 +19,23 @@ import { sha256Text } from "../content/paths";
 import { runSyncOrchestrator, type OrchestratorResult } from "./sync-orchestrator";
 import { useV2SyncCore } from "./core-bridge";
 import { prepareMarkdownForOrchestratedPush } from "./live-v2-prepare";
+import { preparePushMarkdownWithVaultAssets } from "./live-v2-assets";
+import type { AssetRecord } from "../types";
+import type { SyncErrorCode } from "../types/error-codes";
+import {
+  inferSyncErrorCodeFromMessage,
+  mapMappingErrorToSyncErrorCode,
+} from "../types/error-codes";
 export { prepareMarkdownForOrchestratedPush };
+export { preparePushMarkdownWithVaultAssets } from "./live-v2-assets";
 
 export interface LiveV2Host {
   app: App;
   settings: WikiSyncSettings;
   persist(): Promise<void>;
   v2BaseStore: MemoryBaseSnapshotStore;
+  /** Shared asset cache (same object as SyncStore.assets / plugin.assets). */
+  assets: Record<string, AssetRecord>;
 }
 
 export function shouldUseLiveOrchestrator(settings: WikiSyncSettings): boolean {
@@ -120,6 +129,7 @@ export async function pushOneViaOrchestrator(input: {
       localPath: file.path,
       action: "error",
       message: `PathMapper: ${resolved.code} — ${resolved.message}`,
+      code: mapMappingErrorToSyncErrorCode(resolved.code),
     };
   }
 
@@ -128,14 +138,43 @@ export async function pushOneViaOrchestrator(input: {
     locale: resolved.locale || host.settings.locale,
   });
   if (!prepared.ok) {
-    return { localPath: file.path, wikiPath: resolved.remotePath, action: "error", message: prepared.message };
+    return {
+      localPath: file.path,
+      wikiPath: resolved.remotePath,
+      action: "error",
+      message: prepared.message,
+      code: inferSyncErrorCodeFromMessage(prepared.message),
+    };
   }
   if (prepared.markdown !== source) {
     await host.app.vault.modify(file, prepared.markdown);
   }
 
-  const wikiPath = resolved.remotePath.replace(/^\//, "");
   const locale = resolved.locale || host.settings.locale || "en";
+  const assetPrepared = await preparePushMarkdownWithVaultAssets({
+    markdown: prepared.markdown,
+    file,
+    app: host.app,
+    client,
+    settings: host.settings,
+    assets: host.assets,
+    persist: () => host.persist(),
+    siteId,
+    locale,
+    allowUpload: true,
+  });
+  if (!assetPrepared.ok) {
+    return {
+      localPath: file.path,
+      wikiPath: resolved.remotePath,
+      action: "error",
+      message: assetPrepared.message,
+      code: inferSyncErrorCodeFromMessage(assetPrepared.message),
+    };
+  }
+  const pushMarkdown = assetPrepared.markdown;
+
+  const wikiPath = resolved.remotePath.replace(/^\//, "");
   let remote: WikiPage | null = null;
   try {
     remote = await client.findPage(siteId, wikiPath, locale);
@@ -159,7 +198,7 @@ export async function pushOneViaOrchestrator(input: {
       direction: "push",
       siteId,
       localPath: file.path,
-      markdown: prepared.markdown,
+      markdown: pushMarkdown,
       locale,
       remoteExists,
       remoteVersion: remoteVersion ?? null,
@@ -195,10 +234,17 @@ export async function pullOneViaOrchestrator(input: {
   const { host, mapper, siteId, remotePath, remoteContent, title, locale, pageId } = input;
   const resolved = mapper.resolveRemote(remotePath.startsWith("/") ? remotePath : `/${remotePath}`, siteId);
   if (isMappingError(resolved)) {
+    const code = mapMappingErrorToSyncErrorCode(resolved.code);
     return {
       ok: false,
       message: `PathMapper: ${resolved.code} — ${resolved.message}`,
-      result: { ok: false, direction: "pull", message: resolved.message, fullySucceeded: false },
+      result: {
+        ok: false,
+        direction: "pull",
+        message: resolved.message,
+        fullySucceeded: false,
+        code,
+      },
     };
   }
 
@@ -213,6 +259,12 @@ export async function pullOneViaOrchestrator(input: {
         remoteMeta.status === "invalid" ||
         remoteMeta.status === "unsupported")
     ) {
+      const metaCode =
+        remoteMeta.status === "duplicated"
+          ? ("METADATA_BLOCK_DUPLICATED" as const)
+          : remoteMeta.status === "unsupported"
+            ? ("METADATA_SCHEMA_UNSUPPORTED" as const)
+            : ("METADATA_PARSE_ERROR" as const);
       return {
         ok: false,
         localPath: resolved.localPath,
@@ -222,6 +274,7 @@ export async function pullOneViaOrchestrator(input: {
           direction: "pull",
           message: `metadata block ${remoteMeta.status}`,
           fullySucceeded: false,
+          code: metaCode,
         },
       };
     }
@@ -275,13 +328,26 @@ export async function pullOneViaOrchestrator(input: {
 }
 
 function orchestratorToSyncItem(localPath: string, wikiPath: string, result: OrchestratorResult): SyncItemResult {
+  const code: SyncErrorCode | undefined = result.code;
   if (result.fullySucceeded) {
     return { localPath, wikiPath, action: "updated", message: result.message };
   }
   if (result.conflict && !result.conflict.canAutoApply) {
-    return { localPath, wikiPath, action: "conflict", message: result.message };
+    return {
+      localPath,
+      wikiPath,
+      action: "conflict",
+      message: result.message,
+      code: code ?? "CONFLICT_REQUIRES_RESOLUTION",
+    };
   }
-  return { localPath, wikiPath, action: "error", message: result.message };
+  return {
+    localPath,
+    wikiPath,
+    action: "error",
+    message: result.message,
+    code: code ?? inferSyncErrorCodeFromMessage(result.message),
+  };
 }
 
 export function listMappedMarkdownFiles(app: App, mapper: PathMapper, siteId: string): TFile[] {
