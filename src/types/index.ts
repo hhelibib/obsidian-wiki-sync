@@ -59,3 +59,16 @@ export type {
   PullRequest,
   PullResolution,
 } from "./pull";
+
+export type {
+  MappingConfigV2,
+  MappingDefinition,
+  SiteMappingConfig,
+  ResolvedPath,
+  MappingError,
+  MappingErrorCode,
+  MappingValidationIssue,
+  MappingValidationResult,
+  PathMapperResult,
+} from "./mapping-v2";
+export { isMappingError } from "./mapping-v2";
