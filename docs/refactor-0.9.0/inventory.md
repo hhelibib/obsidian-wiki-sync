@@ -81,3 +81,10 @@ UI / commands
 ## 7. 渐进顺序
 
 E0 盘点（本文）→ E1 mapping v2 + PathMapper → E2 metadata → E3 transformer → E4 sync core 接入 → E5 UI/迁移/回归；版本在核心接入后 bump `0.9.0`。
+
+## 8. E0+E1 本轮结果（2026-12-08 Asia/Shanghai）
+
+- 分支：`feat/plan-07-0.9.0` @ `3a9c6aad37a719c73cdc0e630be170204925e85d`
+- 开工前：50 files / 248 tests；完成后：54 files / 275 tests
+- typecheck + check:compat 通过；版本仍为 0.8.1
+- 未 push
