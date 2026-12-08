@@ -72,3 +72,15 @@ export type {
   PathMapperResult,
 } from "./mapping-v2";
 export { isMappingError } from "./mapping-v2";
+
+export type {
+  ClassifiedFrontmatter,
+  MetadataBlockParseResult,
+  MetadataBlockStatus,
+  MetadataCodec,
+  MetadataDiagnostic,
+  MetadataDiagnosticCode,
+  PluginPropertyFillResult,
+  WikiPageFields,
+  WikiPluginProperties,
+} from "./metadata";
