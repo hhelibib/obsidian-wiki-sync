@@ -12,6 +12,8 @@ export interface WikiSyncSettings {
   assetFolder: string;
   queueServerRender: boolean;
   requireReviewBeforeVersionPublish: boolean;
+  /** 0.9.0 sync core */
+  syncCoreMode: "v2" | "legacy";
 }
 
 export const DEFAULT_SETTINGS: WikiSyncSettings = {
@@ -23,6 +25,7 @@ export const DEFAULT_SETTINGS: WikiSyncSettings = {
   assetFolder: "attachments",
   queueServerRender: true,
   requireReviewBeforeVersionPublish: false,
+  syncCoreMode: "v2",
 };
 
 export const SCHEMA_VERSION = 3;

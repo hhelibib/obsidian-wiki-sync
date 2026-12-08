@@ -2,7 +2,8 @@ import { parseYaml, type App, type FrontMatterCache, type TFile } from "obsidian
 import { marked } from "marked";
 import { WikiHttpError, WikiJsClient, type PageWrite, type WikiPage, type WikiSite } from "../api/wiki-client";
 import { publicPagePath, resolveWikiLocale } from "../content/locale";
-import { evaluatePushVersionGate, normalizeVersionCode } from "../documents/version-code";
+import { normalizeVersionCode } from "../documents/version-code";
+import { guardPushVersion, normalizeSyncCoreMode, pathMapperFromV1Config, prepareV2PushContent, useV2SyncCore } from "./core-bridge";
 import { isDropRequested, readPluginPublishState } from "../documents/publish-state";
 import { extractRemoteVersionCode, extractRemoteIdentityMeta, embedVersionMetadata } from "../deletion";
 import { publishBlockedReason, transformMarkdown } from "../content/markdown";
@@ -126,7 +127,7 @@ export async function syncFiles(
       }));
       continue;
     }
-    items.push(await syncOne(app, client, settings, store, loaded, {
+    items.push(await syncOne(app, client, settings, store, loaded, config, {
       file: note.file,
       frontmatter: note.frontmatter,
       meta: note.meta,
@@ -197,6 +198,7 @@ async function syncOne(
   settings: WikiSyncSettings,
   store: SyncStore,
   site: WikiSite,
+  mappingConfig: WikiMappingConfig,
   job: {
     file: TFile;
     frontmatter: FrontMatterCache | undefined;
@@ -381,6 +383,25 @@ async function syncOne(
     const blocked = publishBlockedReason(transformed);
     if (blocked) throw new Error(blocked);
 
+    let pageMarkdownContent = transformed.markdown;
+    if (useV2SyncCore(settings)) {
+      const sourceMarkdown = await app.vault.read(file);
+      const v2mapper = pathMapperFromV1Config(mappingConfig, { baseUrl: settings.baseUrl })?.mapper;
+      const prepared = prepareV2PushContent({
+        markdown: sourceMarkdown,
+        localPath: file.path,
+        siteId,
+        transformedBody: transformed.markdown,
+        pathMapper: v2mapper,
+        locale,
+      });
+      if (!prepared.ok) {
+        return { localPath: file.path, wikiPath, action: "error", message: prepared.message };
+      }
+      pageMarkdownContent = prepared.content;
+      warnings.push(...prepared.diagnostics);
+    }
+
     const localVersionCode =
       normalizeVersionCode(meta.versionCode) ||
       normalizeVersionCode(meta.version) ||
@@ -397,7 +418,8 @@ async function syncOne(
               locale: remoteIdentity.locale || locale,
             }
           : undefined;
-      const gate = evaluatePushVersionGate({
+      const gate = guardPushVersion({
+        mode: normalizeSyncCoreMode(settings.syncCoreMode),
         localVersion: localVersionCode,
         remoteVersion: remoteVersionCode,
         remoteExists: true,
@@ -430,7 +452,8 @@ async function syncOne(
         };
       }
     } else if (localVersionCode) {
-      const gate = evaluatePushVersionGate({
+      const gate = guardPushVersion({
+        mode: normalizeSyncCoreMode(settings.syncCoreMode),
         localVersion: localVersionCode,
         remoteVersion: null,
         remoteExists: false,
@@ -451,7 +474,7 @@ async function syncOne(
       }
     }
 
-    const contentWithMeta = embedVersionMetadata(transformed.markdown, {
+    const contentWithMeta = embedVersionMetadata(pageMarkdownContent, {
       documentId: identity.documentId,
       versionCode: localVersionCode || undefined,
       pageKey: identity.pageKey,

@@ -4,7 +4,8 @@ import { mergePulledMarkdown, PullFrontmatterError } from "./markdown";
 import { findPullRecord, pendingPullRecord, pulledRecord, upsertPullRecord } from "./records";
 import { remoteCopyPath, uniquePath, type PullVault } from "./vault";
 import { parse as parseYaml } from "yaml";
-import { evaluatePullVersionGate, normalizeVersionCode } from "../documents/version-code";
+import { normalizeVersionCode } from "../documents/version-code";
+import { guardPullVersion, normalizeSyncCoreMode } from "../sync/core-bridge";
 import { extractRemoteVersionCode, extractRemoteIdentityMeta } from "../deletion";
 import { upsertUnifiedAfterPull } from "../sync/unified-bridge";
 import type { DocumentSyncState } from "../sync/state";
@@ -23,6 +24,7 @@ export interface ExecutePullItemInput {
   documentSyncStates?: Record<string, DocumentSyncState>;
   /** P1-02: Base snapshot store. */
   baselineStore?: MemoryBaselineStore;
+  syncCoreMode?: "v2" | "legacy";
 }
 
 export async function executePullItem(input: ExecutePullItemInput): Promise<PullItemResult> {
@@ -229,7 +231,8 @@ async function writeLocal(input: ExecutePullItemInput, previous: PullRecord | un
               locale: remoteIdentity.locale || item.locale,
             }
           : undefined;
-      const gate = evaluatePullVersionGate({
+      const gate = guardPullVersion({
+        mode: normalizeSyncCoreMode(input.syncCoreMode),
         localVersion,
         remoteVersion: remoteIdentity.versionCode ?? remoteVersion,
         localFileExists: true,

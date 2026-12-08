@@ -1,6 +1,6 @@
 {
   "name": "obsidian-wiki-sync",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Synchronize and manage Obsidian Markdown documents with a self-hosted Wiki.js 3 site.",
   "private": true,
   "license": "MIT",

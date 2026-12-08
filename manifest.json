@@ -1,7 +1,7 @@
 {
   "id": "obsidian-wiki-sync",
   "name": "Obsidian Wiki Sync",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "minAppVersion": "1.11.5",
   "description": "在 Obsidian 与自建 Wiki.js 3 之间同步并管理 Markdown 文档（推送、拉取、合并与版本）。",
   "author": "ckfine",

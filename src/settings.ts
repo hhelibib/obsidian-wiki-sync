@@ -101,6 +101,19 @@ export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugi
       }),
     );
 
+  new Setting(container)
+    .setName("同步核心")
+    .setDesc("v2：统一 VersionGate 与元数据块编码（0.9.0 推荐）。legacy：回退到 0.8.1 门禁入口。")
+    .addDropdown((drop) => {
+      drop.addOption("v2", "v2（推荐）");
+      drop.addOption("legacy", "legacy（回退）");
+      drop.setValue(plugin.settings.syncCoreMode ?? "v2");
+      drop.onChange(async (value) => {
+        plugin.settings.syncCoreMode = value === "legacy" ? "legacy" : "v2";
+        await plugin.persist();
+      });
+    });
+
 
   new Setting(container)
     .setName("导出脱敏诊断信息")
