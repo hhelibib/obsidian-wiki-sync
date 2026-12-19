@@ -3,6 +3,7 @@
  */
 import { classifyFrontmatter } from "../metadata/frontmatter-parser";
 import { decodeMetadataBlock } from "../metadata/metadata-codec";
+import { stripMetadataDisplay } from "../metadata/metadata-display";
 import { resolveDocumentIdentity } from "../identity/identity-resolver";
 import { isMappingError, type PathMapper } from "../mapping/path-mapper";
 
@@ -150,7 +151,7 @@ export function diagnoseDocument(input: DiagnoseDocumentInput): DocumentDiagnost
   }
 
   if (input.markdown) {
-    const meta = decodeMetadataBlock(input.markdown);
+    const meta = decodeMetadataBlock(stripMetadataDisplay(input.markdown).content);
     const code: DocumentDiagnosticCode =
       meta.status === "ok"
         ? "metadata-ok"

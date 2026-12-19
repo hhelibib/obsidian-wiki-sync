@@ -1,4 +1,5 @@
 import { defaultMetadataCodec } from "../metadata/metadata-codec";
+import { stripMetadataDisplay } from "../metadata/metadata-display";
 import { findMetadataBlocks } from "../metadata/metadata-block";
 import { planPluginPropertyFill } from "../metadata/metadata-migration";
 import { classifyFrontmatter } from "../metadata/frontmatter-parser";
@@ -36,21 +37,23 @@ export function wikiJsToUnified(input: WikiJsToUnifiedInput): TransformResult<Un
     };
   }
 
-  const meta = defaultMetadataCodec.decode(input.content);
+  // Display layer is never a property source (07 §6.4).
+  const withoutDisplay = stripMetadataDisplay(input.content).content;
+  const meta = defaultMetadataCodec.decode(withoutDisplay);
   const diagnostics: TransformerDiagnostic[] = [...meta.diagnostics];
 
   let obsidian: Record<string, unknown> = {};
-  let body = input.content;
+  let body = withoutDisplay;
 
   if (meta.status === "ok") {
     obsidian = { ...(meta.properties ?? {}) };
-    const blocks = findMetadataBlocks(input.content);
+    const blocks = findMetadataBlocks(withoutDisplay);
     if (blocks.length === 1) {
-      body = `${input.content.slice(0, blocks[0].start)}${input.content.slice(blocks[0].end)}`;
+      body = `${withoutDisplay.slice(0, blocks[0].start)}${withoutDisplay.slice(blocks[0].end)}`;
     }
     body = stripLeadingNoise(body).replace(/^\r?\n/, "");
   } else if (meta.status === "missing") {
-    body = stripLeadingNoise(input.content);
+    body = stripLeadingNoise(withoutDisplay);
   } else {
     return {
       ok: false,

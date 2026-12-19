@@ -18,6 +18,7 @@ import {
 import { resolveDocumentIdentity } from "../identity/identity-resolver";
 import { classifyFrontmatter } from "../metadata/frontmatter-parser";
 import { defaultMetadataCodec } from "../metadata/metadata-codec";
+import { upsertMetadataDisplay } from "../metadata/metadata-display";
 import { obsidianToUnified } from "../transformer/obsidian-to-unified";
 import { unifiedToWikiJs } from "../transformer/unified-to-wikijs";
 
@@ -134,7 +135,8 @@ export function prepareV2PushContent(input: {
     if (classified.wikiConflict) {
       return { ok: false, message: "wiki 命名空间冲突，已阻止 v2 推送转换" };
     }
-    const content = defaultMetadataCodec.replace(input.transformedBody, classified.obsidian);
+    const withBlock = defaultMetadataCodec.replace(input.transformedBody, classified.obsidian);
+  const content = upsertMetadataDisplay(withBlock, classified.obsidian);
     const title =
       (typeof classified.obsidian.title === "string" && classified.obsidian.title.trim()) ||
       input.localPath.split("/").pop()?.replace(/\.md$/i, "") ||

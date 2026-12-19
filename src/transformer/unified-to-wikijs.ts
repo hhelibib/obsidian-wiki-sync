@@ -1,4 +1,5 @@
 import { defaultMetadataCodec } from "../metadata/metadata-codec";
+import { upsertMetadataDisplay } from "../metadata/metadata-display";
 import type { TransformResult, UnifiedMarkdown, WikiJsPagePayload } from "../types/document";
 import { convertObsidianSyntaxForWikiJs } from "./obsidian-syntax";
 
@@ -34,9 +35,11 @@ export function unifiedToWikiJs(unified: UnifiedMarkdown): TransformResult<WikiJ
   const body = unified.body.replace(/^\r?\n/, "");
   const syntax = convertObsidianSyntaxForWikiJs(body);
   const withBlock = defaultMetadataCodec.replace(syntax.content, userProperties);
+  // Friendly display is derived from the same machine payload (07 §6.4); not a second data source.
+  const withDisplay = upsertMetadataDisplay(withBlock, userProperties);
 
   // Ensure single block after replace
-  const decoded = defaultMetadataCodec.decode(withBlock);
+  const decoded = defaultMetadataCodec.decode(withDisplay);
   if (decoded.status === "duplicated" || decoded.status === "invalid" || decoded.status === "unsupported") {
     return {
       ok: false,
@@ -57,7 +60,7 @@ export function unifiedToWikiJs(unified: UnifiedMarkdown): TransformResult<WikiJ
     path: unified.wikiPage.path || unified.resolvedPath.remotePath,
     locale: unified.wikiPage.locale || unified.resolvedPath.locale,
     ...(unified.wikiPage.tags ? { tags: [...unified.wikiPage.tags] } : {}),
-    content: withBlock,
+    content: withDisplay,
     siteId: unified.resolvedPath.siteId,
     mappingId: unified.resolvedPath.mappingId,
     pageKey: unified.resolvedPath.pageKey,

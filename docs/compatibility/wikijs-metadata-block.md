@@ -86,3 +86,26 @@ obsidian-wiki-sync-metadata:
 - 未测：
   - [ ] 独立 Bearer token API 客户端写读往返
 - 本文不含任何账号、邮箱、token 或密码。
+
+## 后续更新（2026-12-19 Asia/Shanghai）
+
+### 元数据友好展示层（07 §6.1 / §6.4）
+
+- 已实现：`src/metadata/metadata-display.ts`
+- Push（`unifiedToWikiJs` / `prepareV2PushContent`）在机器载荷后生成 `<details>` 摘要表
+- Pull / 诊断在解码前 `stripMetadataDisplay`；只改展示层不会覆盖属性（单测覆盖）
+
+### Bearer / 大小写 / 页面移动探测脚本
+
+- 脚本：`scripts/live-wiki-compat.cjs`（`npm run live:wiki-compat`）
+- 需要环境变量 `WIKI_JS_API_TOKEN`（Wiki.js 个人访问令牌；不要把令牌写入仓库或聊天）
+- 可选：`WIKI_JS_BASE_URL`、`WIKI_JS_SITE_ID`、`WIKI_JS_LOCALE`、`WIKI_JS_COMPAT_PATH`
+- 2026-12-19：本机插件 `data.json` 中 `apiToken` 为空（令牌在 Obsidian SecretStorage）；当前 shell 未注入 `WIKI_JS_API_TOKEN`，故 Bearer 往返、路径大小写实例确认、页面移动 pageId 稳定性仍未实测
+- 结果落盘：`docs/compatibility/live-verify-result.json`（不含令牌）
+
+### 路径大小写（代码侧，待实例确认）
+
+- Mapping v2 `path-normalizer`：不折叠大小写（符合 07 §4.2「未确认前不折叠」）
+- 目录扫描 `page-catalog` 本地 normalize：不折叠
+- 遗留 `content/paths.ts` `normalizeWikiPath` 仍会 `toLowerCase()`（旧路径/链接路径）；v2 PathMapper 主链路不依赖它做映射折叠
+- 实例结论：待 `live:wiki-compat` 在有令牌时写入

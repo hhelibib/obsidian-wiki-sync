@@ -11,6 +11,7 @@ import { parseMappingConfig } from "../mapping/config";
 import { loadVaultMappingConfig, applyMappingDefaults } from "../mapping/vault";
 import { classifyFrontmatter } from "../metadata/frontmatter-parser";
 import { decodeMetadataBlock } from "../metadata/metadata-codec";
+import { stripMetadataDisplay } from "../metadata/metadata-display";
 import { MemoryBaseSnapshotStore } from "../storage/base-snapshot-store";
 import type { MappingConfigV2 } from "../types/mapping-v2";
 import { isMappingError } from "../types/mapping-v2";
@@ -252,7 +253,7 @@ export async function pullOneViaOrchestrator(input: {
   let existing: string | undefined;
   if (localFile instanceof TFile) {
     existing = await host.app.vault.read(localFile);
-    const remoteMeta = decodeMetadataBlock(remoteContent);
+    const remoteMeta = decodeMetadataBlock(stripMetadataDisplay(remoteContent).content);
     if (
       existing &&
       (remoteMeta.status === "duplicated" ||

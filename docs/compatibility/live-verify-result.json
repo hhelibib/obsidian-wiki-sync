@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-19T14:36:17.678Z",
+  "baseUrl": "https://book.selflove.top",
+  "siteId": "3aad06dc-0c4d-4547-ad65-bbcfa05bf135",
+  "locale": "zh-CN",
+  "tokenConfigured": false,
+  "tokenLength": 0,
+  "checks": {
+    "bearer": {
+      "status": "blocked",
+      "reason": "missing env WIKI_JS_API_TOKEN"
+    }
+  }
+}

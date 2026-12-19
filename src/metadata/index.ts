@@ -39,6 +39,16 @@ export {
 export { findMetadataBlocks, parseMetadataYaml, wrapMetadataBlock, chooseFence } from "./metadata-block";
 
 export {
+  DISPLAY_COMMENT_START,
+  DISPLAY_COMMENT_END,
+  renderMetadataDisplay,
+  findMetadataDisplayBlocks,
+  stripMetadataDisplay,
+  upsertMetadataDisplay,
+} from "./metadata-display";
+export type { MetadataDisplayMode, MetadataDisplayOptions, LocatedDisplayBlock } from "./metadata-display";
+
+export {
   YamlMetadataCodec,
   MetadataCodecError,
   defaultMetadataCodec,
