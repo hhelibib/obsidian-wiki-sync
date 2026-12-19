@@ -7,11 +7,13 @@
 
 - 未确认实例前：不折叠大小写（`src/mapping/path-normalizer.ts`）
 - 探测脚本：`npm run live:wiki-compat` → `probes.path-case`
+- 大小写探测必须对同一随机路径仅改变大小写；不同后缀属于另一条路径，不能用于判断大小写唯一性。
 
 ## 页面移动后 pageId
 
 - 仅允许移动自建探测页（脚本创建 `obsidian-wiki-sync-move-probe-*`，测完删除）
 - 探测脚本：`probes.page-move`
+- REST PATCH 返回 200 但读回路径未改变时，脚本记录 `unsupported`（接口行为已观察，页面移动能力不可用），不会将其混为 pageId 稳定性验证。
 - 插件身份层：`assertStableDocumentIdAfterMove`（documentId 不随路径变）
 
 ## 运行方式

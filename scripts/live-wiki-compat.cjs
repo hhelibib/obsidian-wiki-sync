@@ -28,7 +28,8 @@ const results = {
 
 function record(name, status, details = {}) {
   results.probes[name] = { status, ...details };
-  console.log(`${status === 'passed' ? 'PASS' : status === 'blocked' ? 'BLOCKED' : 'FAIL'} ${name}`);
+  const label = status === 'passed' ? 'PASS' : status === 'blocked' ? 'BLOCKED' : status === 'unsupported' ? 'UNSUPPORTED' : 'FAIL';
+  console.log(`${label} ${name}`);
 }
 
 async function api(method, apiPath, payload) {
@@ -134,14 +135,17 @@ async function runProbes() {
   const afterMove = await getPage(created.pageId);
   if (afterMove.json?.id) createdPageIds.add(afterMove.json.id);
   const movedPath = afterMove.json?.path;
-  record('page-move', update.status < 400 && movedPath === newPath ? 'passed' : 'failed', {
+  const moveStatus = update.status >= 400 ? 'failed' : movedPath === newPath ? 'passed' : 'unsupported';
+  record('page-move', moveStatus, {
     httpStatus: update.status,
     pathChanged: movedPath === newPath,
     pageIdStable: afterMove.json?.id === created.pageId,
     observedPath: movedPath === newPath ? newPath : 'did-not-match-request',
   });
 
-  const alternateCasePath = pagePath('Case-Probe');
+  // Probe the same path with casing changed only. The prefix and all other
+  // characters stay identical so this cannot be mistaken for a different page.
+  const alternateCasePath = PREFIX.toUpperCase();
   const caseProbe = await createProbe(alternateCasePath, `# ${marker}`);
   const caseBehavior = caseProbe.status === 409
     ? 'case-insensitive-uniqueness'
