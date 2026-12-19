@@ -136,7 +136,7 @@ export function prepareV2PushContent(input: {
       return { ok: false, message: "wiki 命名空间冲突，已阻止 v2 推送转换" };
     }
     const withBlock = defaultMetadataCodec.replace(input.transformedBody, classified.obsidian);
-  const content = upsertMetadataDisplay(withBlock, classified.obsidian);
+    const content = upsertMetadataDisplay(withBlock, classified.obsidian);
     const title =
       (typeof classified.obsidian.title === "string" && classified.obsidian.title.trim()) ||
       input.localPath.split("/").pop()?.replace(/\.md$/i, "") ||

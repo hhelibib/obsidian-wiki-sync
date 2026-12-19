@@ -1,14 +1,105 @@
 {
-  "date": "2026-12-19T14:36:17.678Z",
+  "date": "2026-12-19T14:45:00Z",
+  "dateLocal": "2026-12-19 22:45 (Asia/Shanghai)",
   "baseUrl": "https://book.selflove.top",
   "siteId": "3aad06dc-0c4d-4547-ad65-bbcfa05bf135",
   "locale": "zh-CN",
-  "tokenConfigured": false,
-  "tokenLength": 0,
+  "wikiVersion": "3.6.0",
+  "authPath": "Obsidian runtime eval (vault=test) using loaded plugin settings; token never printed or written",
+  "tokenPresent": true,
+  "tokenLength": 578,
   "checks": {
-    "bearer": {
-      "status": "blocked",
-      "reason": "missing env WIKI_JS_API_TOKEN"
+    "whoami": {
+      "status": 200,
+      "ok": true
+    },
+    "bearerMetadata": {
+      "status": "passed",
+      "pageId": "9414bbd8-1874-48f8-b7a9-fb0ea729ae86",
+      "path": "obsidian-wiki-sync-compat-test",
+      "patchStatus": 200,
+      "readBackExactMatch": true,
+      "preservedComments": true,
+      "preservedFence": true,
+      "preservedMarker": true,
+      "preservedYamlIndent": true,
+      "preservedChinese": true,
+      "renderAfterPatchNonEmpty": true,
+      "renderLengthAfterPatch": 463,
+      "renderCommentsStripped": true,
+      "compatRestored": {
+        "restoreStatus": 200,
+        "contentEqual": true,
+        "renderEqual": true,
+        "contentSha256": "4d1c8bb66702c059cb1cf63f8f6521467773eabddaad39e575a104d8eb531b35",
+        "renderSha256": "15f39d7f65862075d53f600c6bd1a9b0d5a2459f43d7f05f0686f27f6ee352f6",
+        "contentLength": 277,
+        "renderLength": 949
+      }
+    },
+    "pathCase": {
+      "status": "confirmed-case-insensitive-uniqueness",
+      "probe": "obsidian-wiki-sync-case-probe-<ts> (draft, self-created, deleted)",
+      "storedPathKeepsCreationCase": true,
+      "createUpperCaseVariant": {
+        "status": 409,
+        "error": "pageDuplicatePath"
+      },
+      "createMixedCaseVariant": {
+        "status": 409,
+        "error": "pageDuplicatePath"
+      },
+      "searchExactCase": "found",
+      "searchUpperCase": "empty",
+      "searchMixedCase": "empty",
+      "conclusion": "Path identity/uniqueness is case-insensitive; stored path preserves original case; search endpoint is case-sensitive. Keep stored case, match lookups case-insensitively.",
+      "codeChange": "src/api/pages-api.ts findPage: exact match first, then case-insensitive tree match returning stored path; search fallback compares case-insensitively among returned results. v2 path normalizer still does not rewrite case."
+    },
+    "pageMove": {
+      "status": "not-verifiable-via-rest-patch",
+      "probe": "obsidian-wiki-sync-move-probe-a-<ts> (draft, self-created, deleted)",
+      "attempts": [
+        {
+          "request": "PATCH full body with new path",
+          "status": 200,
+          "pathChanged": false
+        },
+        {
+          "request": "PATCH full body with folder path",
+          "status": 200,
+          "pathChanged": false
+        },
+        {
+          "request": "PATCH {path}",
+          "status": 200,
+          "message": "Page updated successfully.",
+          "pathChanged": false
+        },
+        {
+          "request": "PATCH {path, locale}",
+          "status": 200,
+          "pathChanged": false
+        },
+        {
+          "request": "PATCH leading-slash path + full body",
+          "status": 200,
+          "pathChanged": false
+        }
+      ],
+      "pageIdUnchanged": true,
+      "conclusion": "Wiki.js 3.6.0 REST PATCH ignores path changes, so a move could not be performed through the API; pageId stability after a real move remains unverified.",
+      "revisionIdentifier": {
+        "hashStableAcrossContentEdit": true,
+        "updatedAtChangesOnEveryPatch": true,
+        "revisionIdField": false,
+        "conclusion": "No revision id is exposed; hash is not a content revision (unchanged after content edits); updatedAt changes even when nothing substantive changes, so it is not a reliable revision marker."
+      }
+    },
+    "cleanup": {
+      "probePagesRemaining": 0,
+      "probeFoldersRemaining": 0,
+      "remoteTreePages": 31,
+      "localMirrorFiles": 31
     }
   }
 }

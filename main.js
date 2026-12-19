@@ -289,12 +289,10 @@ var init_pages_api = __esm({
           throw error;
         }
         if (!Array.isArray(items)) return null;
-        const match = items.find((item) => {
-          if (item.type !== "page" || !item.id) return false;
-          const composed = [item.folderPath, item.fileName].filter(Boolean).join("/");
-          return composed === wikiPath;
-        });
-        return match?.id ? { id: match.id, path: wikiPath } : null;
+        const composedOf = (item) => [item.folderPath, item.fileName].filter(Boolean).join("/");
+        const candidates = items.filter((item) => item.type === "page" && item.id);
+        const match = candidates.find((item) => composedOf(item) === wikiPath) ?? candidates.find((item) => composedOf(item).toLowerCase() === wikiPath.toLowerCase());
+        return match?.id ? { id: match.id, path: composedOf(match) || wikiPath } : null;
       }
       async findPageBySearch(siteId, wikiPath, locale) {
         const query = new URLSearchParams({
@@ -305,8 +303,9 @@ var init_pages_api = __esm({
           orderByDirection: "asc"
         });
         const data = await this.http.request("GET", `/_api/sites/${siteId}/pages/search?${query.toString()}`);
-        const hit = data.results?.find((item) => item.path === wikiPath && item.locale === locale && item.id);
-        return hit?.id ? { id: hit.id, path: wikiPath } : null;
+        const sameLocale = (data.results ?? []).filter((item) => item.locale === locale && item.id && typeof item.path === "string");
+        const hit = sameLocale.find((item) => item.path === wikiPath) ?? sameLocale.find((item) => (item.path ?? "").toLowerCase() === wikiPath.toLowerCase());
+        return hit?.id ? { id: hit.id, path: hit.path ?? wikiPath } : null;
       }
     };
   }

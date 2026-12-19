@@ -67,12 +67,15 @@ export class PagesApi {
     }
     if (!Array.isArray(items)) return null;
 
-    const match = items.find((item) => {
-      if (item.type !== "page" || !item.id) return false;
-      const composed = [item.folderPath, item.fileName].filter(Boolean).join("/");
-      return composed === wikiPath;
-    });
-    return match?.id ? { id: match.id, path: wikiPath } : null;
+    const composedOf = (item: TreeItem) => [item.folderPath, item.fileName].filter(Boolean).join("/");
+    const candidates = items.filter((item) => item.type === "page" && item.id);
+    // Exact match wins; Wiki.js 3.6.0 treats paths that differ only by case as the same
+    // path (creating the other case returns 409 pageDuplicatePath), so fall back to a
+    // case-insensitive match and report the path as stored on the instance.
+    const match =
+      candidates.find((item) => composedOf(item) === wikiPath) ??
+      candidates.find((item) => composedOf(item).toLowerCase() === wikiPath.toLowerCase());
+    return match?.id ? { id: match.id, path: composedOf(match) || wikiPath } : null;
   }
 
   private async findPageBySearch(siteId: string, wikiPath: string, locale: string): Promise<WikiPage | null> {
@@ -84,7 +87,12 @@ export class PagesApi {
       orderByDirection: "asc",
     });
     const data = await this.http.request<SearchResult>("GET", `/_api/sites/${siteId}/pages/search?${query.toString()}`);
-    const hit = data.results?.find((item) => item.path === wikiPath && item.locale === locale && item.id);
-    return hit?.id ? { id: hit.id, path: wikiPath } : null;
+    const sameLocale = (data.results ?? []).filter((item) => item.locale === locale && item.id && typeof item.path === "string");
+    // Search itself is case-sensitive on Wiki.js 3.6.0, so this fallback only helps when the
+    // server did return a case variant.
+    const hit =
+      sameLocale.find((item) => item.path === wikiPath) ??
+      sameLocale.find((item) => (item.path ?? "").toLowerCase() === wikiPath.toLowerCase());
+    return hit?.id ? { id: hit.id, path: hit.path ?? wikiPath } : null;
   }
 }

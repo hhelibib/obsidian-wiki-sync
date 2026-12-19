@@ -68,6 +68,33 @@ describe("pages api", () => {
     expect(search.requests[1]?.url).toContain("/pages/search?");
   });
 
+  it("matches a tree entry that differs only by case and returns the stored path", async () => {
+    const tree = clientFor(() => ({
+      status: 200,
+      json: [{ id: remotePage.id, type: "page", folderPath: "guides", fileName: "Example" }],
+      text: "",
+    }));
+    await expect(tree.pages.findPage(SITE, "guides/example", "zh-CN")).resolves.toEqual({
+      id: remotePage.id,
+      path: "guides/Example",
+    });
+  });
+
+  it("prefers the exact-case tree entry when both cases are listed", async () => {
+    const tree = clientFor(() => ({
+      status: 200,
+      json: [
+        { id: "upper-id", type: "page", folderPath: "guides", fileName: "EXAMPLE" },
+        { id: remotePage.id, type: "page", folderPath: "guides", fileName: "example" },
+      ],
+      text: "",
+    }));
+    await expect(tree.pages.findPage(SITE, "guides/example", "zh-CN")).resolves.toEqual({
+      id: remotePage.id,
+      path: "guides/example",
+    });
+  });
+
   it("queues a render and surfaces HTTP errors", async () => {
     const { pages, requests } = clientFor((request) => {
       if (request.url.endsWith("/render")) return { status: 200, json: {}, text: "" };
