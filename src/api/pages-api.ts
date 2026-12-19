@@ -62,7 +62,7 @@ export class PagesApi {
     try {
       items = await this.http.request<TreeItem[]>("GET", `/_api/sites/${siteId}/tree?${query.toString()}`);
     } catch (error) {
-      if (error instanceof WikiHttpError && (error.status === 404 || error.status === 400)) return null;
+      if (error instanceof WikiHttpError && error.status === 404) return null;
       throw error;
     }
     if (!Array.isArray(items)) return null;

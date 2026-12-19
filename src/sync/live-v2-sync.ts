@@ -37,6 +37,7 @@ export interface LiveV2Host {
   v2BaseStore: MemoryBaseSnapshotStore;
   /** Shared asset cache (same object as SyncStore.assets / plugin.assets). */
   assets: Record<string, AssetRecord>;
+  records?: Record<string, import("../types").PageRecord>;
 }
 
 export function shouldUseLiveOrchestrator(settings: WikiSyncSettings): boolean {
@@ -147,9 +148,6 @@ export async function pushOneViaOrchestrator(input: {
       code: inferSyncErrorCodeFromMessage(prepared.message),
     };
   }
-  if (prepared.markdown !== source) {
-    await host.app.vault.modify(file, prepared.markdown);
-  }
 
   const locale = resolved.locale || host.settings.locale || "en";
   const assetPrepared = await preparePushMarkdownWithVaultAssets({
@@ -182,8 +180,14 @@ export async function pushOneViaOrchestrator(input: {
     if (remote?.id) {
       remote = await client.getPage(siteId, remote.id, { locale, path: wikiPath });
     }
-  } catch {
-    remote = null;
+  } catch (error) {
+    return {
+      localPath: file.path,
+      wikiPath: resolved.remotePath,
+      action: "error",
+      message: `Remote page lookup failed; refusing to create a page: ${error instanceof Error ? error.message : String(error)}`,
+      code: inferSyncErrorCodeFromMessage(error instanceof Error ? error.message : String(error)),
+    };
   }
   const remoteExists = Boolean(remote?.id);
   const remoteContent = remote?.content ?? "";
@@ -193,6 +197,7 @@ export async function pushOneViaOrchestrator(input: {
     {
       pathMapper: mapper,
       baseStore: host.v2BaseStore,
+      identityIndex: buildLiveIdentityIndex(host.records ?? {}),
       hashContent: (t) => sha256Text(t),
     },
     {
@@ -210,9 +215,17 @@ export async function pushOneViaOrchestrator(input: {
         if (payload.pageId || remote?.id) {
           const id = payload.pageId || remote!.id;
           const updated = await client.updatePage(siteId, id, page);
+          const verified = await client.getPage(siteId, updated.id, { locale, path: wikiPath });
+          if (verified.path?.replace(/^\\//, "") !== wikiPath) {
+            throw new Error(`Wiki.js did not apply the requested path change (stored path: ${verified.path || "unknown"}); sync was not reported as successful`);
+          }
           return { remotePageId: updated.id, remoteRevisionId: undefined };
         }
         const created = await client.createPage(siteId, page);
+        const verified = await client.getPage(siteId, created.id, { locale, path: wikiPath });
+        if (verified.path?.replace(/^\\//, "") !== wikiPath) {
+          throw new Error(`Created page path verification failed (stored path: ${verified.path || "unknown"})`);
+        }
         return { remotePageId: created.id, remoteRevisionId: undefined };
       },
     },
@@ -286,6 +299,7 @@ export async function pullOneViaOrchestrator(input: {
     {
       pathMapper: mapper,
       baseStore: host.v2BaseStore,
+      identityIndex: buildLiveIdentityIndex(host.records ?? {}),
       hashContent: (t) => sha256Text(t),
     },
     {
@@ -326,6 +340,26 @@ export async function pullOneViaOrchestrator(input: {
     message: result.message,
     result,
   };
+}
+
+function buildLiveIdentityIndex(records: Record<string, import("../types").PageRecord>) {
+  const byLocalPath: Record<string, import("../identity/document-identity").IdentityBinding> = {};
+  const byRemotePath: Record<string, import("../identity/document-identity").IdentityBinding[]> = {};
+  for (const [localPath, record] of Object.entries(records)) {
+    const binding = {
+      siteId: record.siteId || record.identity.siteId,
+      documentId: record.identity.documentId,
+      locale: record.identity.locale,
+      pageKey: record.identity.pageKey,
+      localPath: record.localPath || localPath,
+      remotePath: record.remotePath,
+      remotePageId: record.remotePageId || record.identity.remotePageId,
+      versionCode: record.identity.versionCode,
+    };
+    byLocalPath[localPath.replace(/\\/g, "/")] = binding;
+    if (binding.remotePath) (byRemotePath[binding.remotePath] ??= []).push(binding);
+  }
+  return { byLocalPath, byRemotePath };
 }
 
 function orchestratorToSyncItem(localPath: string, wikiPath: string, result: OrchestratorResult): SyncItemResult {

@@ -1,13 +1,13 @@
 {
   "date": "2026-12-19T14:45:00Z",
   "dateLocal": "2026-12-19 22:45 (Asia/Shanghai)",
-  "baseUrl": "https://book.selflove.top",
-  "siteId": "3aad06dc-0c4d-4547-ad65-bbcfa05bf135",
+  "baseUrl": "<redacted>",
+  "siteId": "<redacted>",
   "locale": "zh-CN",
   "wikiVersion": "3.6.0",
-  "authPath": "Obsidian runtime eval (vault=test) using loaded plugin settings; token never printed or written",
+  "authPath": "Authenticated Wiki.js compatibility check; credentials were not recorded",
   "tokenPresent": true,
-  "tokenLength": 578,
+  "tokenLength": "redacted",
   "checks": {
     "whoami": {
       "status": 200,
@@ -15,7 +15,7 @@
     },
     "bearerMetadata": {
       "status": "passed",
-      "pageId": "9414bbd8-1874-48f8-b7a9-fb0ea729ae86",
+      "pageId": "<redacted>",
       "path": "obsidian-wiki-sync-compat-test",
       "patchStatus": 200,
       "readBackExactMatch": true,

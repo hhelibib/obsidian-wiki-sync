@@ -42,6 +42,23 @@ export class MemoryBaseSnapshotStore implements BaseSnapshotStore {
     this.legacy = legacy ?? new MemoryBaselineStore();
   }
 
+  serialize(): Record<string, SyncBaseSnapshot> {
+    return Object.fromEntries(this.rich.entries());
+  }
+
+  load(raw: Record<string, SyncBaseSnapshot> | undefined): void {
+    this.rich.clear();
+    if (!raw) return;
+    for (const [id, snapshot] of Object.entries(raw)) {
+      if (
+        snapshot && typeof snapshot.siteId === "string" &&
+        typeof snapshot.documentId === "string" && typeof snapshot.pageKey === "string" &&
+        typeof snapshot.locale === "string" && typeof snapshot.contentHash === "string" &&
+        typeof snapshot.normalizedContent === "string" && typeof snapshot.capturedAt === "number"
+      ) this.rich.set(id, { ...snapshot, id });
+    }
+  }
+
   get(id: string): SyncBaseSnapshot | undefined {
     return this.rich.get(id) ?? fromLegacy(this.legacy.get(id));
   }
@@ -140,5 +157,6 @@ function fromLegacy(snap: BaselineSnapshot | undefined): SyncBaseSnapshot | unde
       locale: snap.locale,
     },
     capturedAt: snap.createdAt,
+    propertyBaselineKnown: false,
   };
 }

@@ -7,6 +7,7 @@ import { unifiedToWikiJs } from "../transformer/unified-to-wikijs";
 import { wikiJsToUnified } from "../transformer/wikijs-to-unified";
 import { unifiedToObsidian } from "../transformer/unified-to-obsidian";
 import type { IdentityResolution } from "../identity/document-identity";
+import type { IdentityResolverIndex } from "../identity/identity-resolver";
 import type { SyncBaseSnapshot } from "./base-snapshot";
 import type { ConflictAnalysis } from "./conflict-model";
 import { planSyncPipeline } from "./sync-pipeline";
@@ -23,6 +24,7 @@ export type OrchestratorDirection = "push" | "pull";
 export interface SyncOrchestratorAdapters {
   pathMapper: PathMapper;
   baseStore: BaseSnapshotStore;
+  identityIndex?: IdentityResolverIndex;
   hashContent?: (normalizedContent: string) => Promise<string> | string;
 }
 
@@ -168,7 +170,7 @@ async function runPush(
     const localHashStr = typeof localHash === "string" ? localHash : await localHash;
     const remoteHashStr = typeof remoteHash === "string" ? remoteHash : await remoteHash;
     conflictInput = {
-      base: baseSnap
+      base: baseSnap && baseSnap.propertyBaselineKnown !== false
         ? {
             contentHash: baseSnap.contentHash,
             normalizedContent: baseSnap.normalizedContent,
@@ -209,6 +211,7 @@ async function runPush(
       localPath: unified.resolvedPath.localPath,
       remotePath: unified.resolvedPath.remotePath,
       remotePageId: request.remotePageId,
+      index: adapters.identityIndex,
     },
     version: {
       direction: "push",
@@ -274,6 +277,7 @@ async function runPush(
       localPath: unified.resolvedPath.localPath,
       remotePath: unified.resolvedPath.remotePath,
       capturedAt: Date.now(),
+      propertyBaselineKnown: true,
     }),
   });
 
@@ -337,6 +341,43 @@ async function runPull(
   const remoteVersion = request.remoteWiki?.versionCode ?? unified.frontmatter.wiki.versionCode;
   const documentId =
     unified.frontmatter.wiki.documentId || existing?.wiki.documentId || request.remoteWiki?.documentId || "";
+  const remoteNormalized = note.value.markdown;
+  const localNormalized = request.existingLocalMarkdown ?? remoteNormalized;
+  const localHash = await hash(localNormalized);
+  const remoteHash = await hash(remoteNormalized);
+  const baseSnap = documentId
+    ? adapters.baseStore.getLatest({
+        siteId: request.siteId,
+        documentId,
+        pageKey: unified.resolvedPath.pageKey,
+        locale: unified.resolvedPath.locale,
+        versionCode: remoteVersion,
+      })
+    : undefined;
+  const conflictInput: Parameters<typeof planSyncPipeline>[0]["conflict"] = {
+      base: baseSnap && baseSnap.propertyBaselineKnown !== false
+      ? {
+          contentHash: baseSnap.contentHash,
+          normalizedContent: baseSnap.normalizedContent,
+          pluginProperties: baseSnap.pluginProperties,
+          obsidianProperties: baseSnap.obsidianProperties,
+          wikiPageFields: baseSnap.wikiPageFields,
+        }
+      : undefined,
+    local: {
+      contentHash: localHash,
+      normalizedContent: localNormalized,
+      pluginProperties: existing?.wiki ?? unified.frontmatter.wiki,
+      obsidianProperties: existing?.obsidian ?? unified.frontmatter.obsidian,
+    },
+    remote: {
+      contentHash: remoteHash,
+      normalizedContent: remoteNormalized,
+      pluginProperties: unified.frontmatter.wiki,
+      obsidianProperties: unified.frontmatter.obsidian,
+      wikiPageFields: unified.wikiPage,
+    },
+  };
 
   const plan = planSyncPipeline({
     identity: {
@@ -348,6 +389,7 @@ async function runPull(
       localPath: unified.resolvedPath.localPath,
       remotePath: unified.resolvedPath.remotePath,
       remotePageId: request.pageId,
+      index: adapters.identityIndex,
     },
     version: {
       direction: "pull",
@@ -361,6 +403,7 @@ async function runPull(
         locale: unified.resolvedPath.locale,
       },
     },
+    conflict: conflictInput,
   });
 
   if (plan.blocked) {
@@ -404,6 +447,7 @@ async function runPull(
       localPath: note.value.localPath,
       remotePath: unified.resolvedPath.remotePath,
       capturedAt: Date.now(),
+      propertyBaselineKnown: true,
     }),
   });
 

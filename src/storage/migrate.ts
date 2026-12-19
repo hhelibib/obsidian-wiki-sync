@@ -61,6 +61,7 @@ export function migrateStoredData(raw: unknown): MigrationResult {
       pullRecords,
       documentSyncStates,
       ...(isRecord(raw.baselineSnapshots) ? { baselineSnapshots: raw.baselineSnapshots as StoredData["baselineSnapshots"] } : {}),
+      ...(isRecord(raw.v2BaseSnapshots) ? { v2BaseSnapshots: raw.v2BaseSnapshots as StoredData["v2BaseSnapshots"] } : {}),
       ...(isRecord(raw.deletionRecords) ? { deletionRecords: raw.deletionRecords as StoredData["deletionRecords"] } : {}),
       ...(isRecord(raw.deletionTombstones) ? { deletionTombstones: raw.deletionTombstones as StoredData["deletionTombstones"] } : {}),
       ...(history.entries ? { syncHistory: history.entries } : {}),

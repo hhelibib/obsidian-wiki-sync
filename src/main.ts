@@ -218,6 +218,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     }
     this.baselineStore.load(migrated.data.baselineSnapshots as any);
     this.v2BaseStore = new MemoryBaseSnapshotStore(this.baselineStore);
+    this.v2BaseStore.load(migrated.data.v2BaseSnapshots);
     this.deletionRecords = migrated.data.deletionRecords ?? {};
     this.deletionTombstones = migrated.data.deletionTombstones ?? {};
     const settings = { ...DEFAULT_SETTINGS, ...migrated.data.settings };
@@ -273,6 +274,7 @@ export default class WikiSyncPlugin extends Plugin implements WikiSyncHost {
     data.pullRecords = this.pullRecords;
     data.documentSyncStates = this.documentSyncStates;
     data.baselineSnapshots = this.baselineStore.serialize();
+    data.v2BaseSnapshots = this.v2BaseStore.serialize();
     data.deletionRecords = this.deletionRecords;
     data.deletionTombstones = this.deletionTombstones;
     await this.saveData(data);

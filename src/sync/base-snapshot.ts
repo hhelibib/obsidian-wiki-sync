@@ -22,6 +22,8 @@ export interface SyncBaseSnapshot {
   localPath?: string;
   remotePath?: string;
   capturedAt: number;
+  /** False for legacy snapshots whose property baselines were not recorded. */
+  propertyBaselineKnown?: boolean;
   /** Opaque id when persisted in a store. */
   id?: string;
 }

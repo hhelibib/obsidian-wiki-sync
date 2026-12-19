@@ -1,6 +1,6 @@
 # Obsidian Wiki Sync
 
-把 Obsidian 笔记发布到自建 [Wiki.js 3](https://js.wiki/) 站点，也可以在预览确认后，把指定远端范围拉取到本地文件夹。会发布写了 `wikiPath` / `wiki.path` 的笔记，以及命中 `.wiki-sync/config.yaml` 中 rules / documents 的笔记。默认不会自动双向同步，也不会自动删除远端或本地页面。
+Obsidian Wiki Sync 0.9.0 将 Obsidian Markdown 笔记与自建 [Wiki.js 3](https://js.wiki/) 站点连接起来，支持按映射推送、预览后拉取、版本/语言管理和冲突保护。同步操作由用户发起，不会自动删除远端或本地页面。
 
 需要 Obsidian 1.11.5 及以上。接口是 Wiki.js 3 的 REST（`/_api`），不是 2.x 的 GraphQL。
 
@@ -21,7 +21,7 @@ npm install
 npm run build
 ```
 
-当前版本 0.5.0，作者 ckfine。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+当前版本 0.9.0，作者 ckfine。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
 
 ```bash
 npm run typecheck
@@ -109,7 +109,11 @@ wikiTags:
 
 ## 目录映射
 
+0.9.0 的正式映射格式为 schema v2，包含 `sites` 与 `mappings`，每条映射明确声明 `mappingId`、`siteId`、`localRoot`、`remoteRoot`、`locale` 和 `enabled`。旧的 schema v1 `documents` / `rules` 配置仍会读取并迁移；迁移前请备份 `.wiki-sync/config.yaml`。迁移工具提供预览，确认后写入 v2；保留原备份即可回滚。未知字段会按迁移逻辑保留，不要在迁移过程中手工合并同一远端根路径的多个 locale 映射。
+
 在库根目录放置 `.wiki-sync/config.yaml`，可以为整个文件夹计算 Wiki 路径、版本和语言。这份配置属于项目，可以进 Git；不要把个人令牌或同步记录写进去。
+
+旧 schema v1 配置（以下仅用于说明兼容迁移输入）：
 
 ```yaml
 schemaVersion: 1
@@ -129,7 +133,7 @@ rules:
     locale: zh-CN
 ```
 
-路径解析优先级：笔记里的 `wiki.path` / `wikiPath`，然后是 `rules`，然后是 `documents`，最后才用顶层 `strategy` 生成默认路径。`same` 会镜像本地路径，`separate` 会把相对路径接到 `remoteRoot` / `remotePrefix` 后面，`hybrid` 在没有显式路径时镜像本地路径。两个笔记如果落到同一站点、路径和语言，预览会标成冲突，不会当作可同步项。
+旧 schema v1 路径解析优先级：笔记里的 `wiki.path` / `wikiPath`，然后是 `rules`，然后是 `documents`，最后才用顶层 `strategy` 生成默认路径。迁移后的 v2 映射通过显式 `localRoot`、`remoteRoot`、`siteId` 和 `locale` 反向解析；同一站点不可配置相同远端根路径的多条 locale 映射，否则远端路径无法唯一映射回本地。
 
 映射预览只在本地计算，不会访问 Wiki.js，也不会改笔记。打开方式：
 
@@ -175,7 +179,7 @@ rules:
 
 笔记和文档清单可以写页面负责人（`wiki.owner`）和语言负责人（`wiki.languageOwner` 或 `wiki.localeOwners`）。按版本批量发布可以先提交审核，再批准或驳回。提交时会锁定内容与清单的 Hash；批准后如果正文、元数据、附件或清单有改动，批次会过期，需要重新提交。这是库内协作记录，不是 Wiki.js 服务端审批。如果在设置里打开「版本发布前需要审核」，未批准或已过期的版本不能批量发布。普通同步默认仍可直接推送，不必走审核，也不必走 Git。
 
-推荐流程：个人 Obsidian → 个人令牌 → 本地同步/映射预览 → 推送到 Wiki.js 草稿 → 审核 → 发布。插件预留了 Git 分支 / Pull Request 扩展点，但 Git / PR 不是已交付的发布通道，也不是发布的必需步骤。同步仍然是单向推送，不会从 Wiki.js 拉回整库，也不会做双向自动同步。权限仍对齐 Wiki.js 个人 Access Token 的 `pages:write` 和 `assets:write`，不会调用未文档化的管理员接口。
+推荐流程：个人 Obsidian → 个人令牌 → 映射预览 → 按需 Push 或 Pull → 检查冲突结果。Push/Pull 都是用户发起的单次操作，不是后台双向自动同步。0.9.0 v2 核心会检查身份、版本门禁和 Base 冲突；遇到冲突或缺少可靠基线时会阻止自动覆盖。Wiki.js 3.6.0 REST PATCH 的页面移动行为尚未得到支持验证；远端无条件写入也不是严格 CAS，跨设备并发编辑仍需人工协调。
 
 ## 同步
 
@@ -191,7 +195,7 @@ rules:
 
 同步会推送写了 `wikiPath` / `wiki.path` 的笔记，以及命中目录映射或规则的笔记。
 
-插件会分别记录本地哈希和远端哈希，不会把本地哈希当作远端基线。未解决的冲突或「远端已改」不会把观察值写入成功基线，因此不会在下次同步时被误当成可自动更新。本地和远端都没变时跳过；仅本地变化时更新；仅远端变化或两端都改时，会标成「远端已改」或「冲突」，不会覆盖 Wiki.js 上的内容。Wiki.js 上已有同路径页面、但本地没有可靠基线时，会「未覆盖」而不是直接更新。可用「认领当前笔记」选择以远端为准（只建基线，不拉取正文）、以本地为准（需二次确认后再推送）或暂不处理。写入前会再次 GET（官方查询 `withContent=true`）并比较哈希。令牌需要能读取页面源码（`pages:write` 已包含，或另有 `read:source`），否则响应可能没有正文，认领和写入保护会因缺少远端哈希而停止。这不是严格 CAS，第二次检查和 PATCH 之间仍有极小窗口。两个笔记落到同一站点、路径和语言时，同步会全部阻止。
+v2 Orchestrator 的 Push/Pull 共用身份、版本与冲突门禁，并在成功后记录 Base。Pull 若本地与远端不同但没有共同 Base，会阻止覆盖；预览后再次编辑的文件应重新预览。旧版仅含正文的基线按“属性基线未知”处理，不能作为可靠属性合并祖先。写入仍不是严格 CAS；服务端没有可用的 revision/条件写入能力时，跨设备并发存在检查与 PATCH 之间的竞争窗口。路径变更若服务端读回仍为旧路径，会作为失败报告，需人工迁移页面。
 
 从 0.1.7 升上来的旧记录可能还没有远端哈希。如果本地内容没变，同步会先记下远端基线并跳过；如果本地已改，会允许这一次更新并开始记录远端基线，之后就按完整的冲突保护执行。
 
@@ -267,7 +271,8 @@ rules:
 - 技术文档集、版本复制、缺页阻止整次版本发布；默认版本只在全部成功后切换。
 - 库内审核批次与内容/清单 Hash 锁定；「版本发布前需要审核」只约束按版本批量发布。
 - whoami 失败时不会沿用上次识别到的用户。个人访问令牌保存在 SecretStorage，不写入 `data.json`。
-- Git / Pull Request 只是预留扩展，不是已交付的发布通道。同步仍是单向推送。
+- Push 与 Pull 都通过统一同步核心；冲突、版本门禁和缺少基线时会阻止自动覆盖。
+- 页面移动和跨设备严格 CAS 尚未由 Wiki.js 3.6.0 REST 能力验证；路径变更会在写后读回校验，失败时不记为成功。
 
 从更早版本升级时，请先备份 `data.json`（不要把令牌发到别处），再用新的 `main.js`、`manifest.json`、`styles.css` 覆盖插件文件。详见 [迁移说明](docs/migration.md) 和 [故障排除](docs/troubleshooting.md)。
 
