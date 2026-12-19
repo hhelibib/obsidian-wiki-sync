@@ -95,13 +95,18 @@ export function planSyncPipeline(input: {
   let conflict: ConflictAnalysis | undefined;
   if (input.conflict) {
     conflict = analyzeConflict(input.conflict);
-    if (!conflict.canAutoApply) {
+    const unsafeDirectionalOverwrite =
+      (input.version.direction === "push" && (conflict.outcome === "remote-only" || conflict.outcome === "non-overlapping")) ||
+      (input.version.direction === "pull" && (conflict.outcome === "local-only" || conflict.outcome === "non-overlapping"));
+    if (!conflict.canAutoApply || unsafeDirectionalOverwrite) {
       return {
         identity,
         versionGate,
         conflict,
         blocked: true,
-        blockReason: conflict.message,
+        blockReason: unsafeDirectionalOverwrite
+          ? `conflict outcome=${conflict.outcome}; refusing directional overwrite until a reviewed merge is applied`
+          : conflict.message,
       };
     }
   }

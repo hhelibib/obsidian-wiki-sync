@@ -3,3 +3,4 @@ node_modules/
 
 # Local Obsidian plugin data (token, site id, sync records). Never commit.
 data.json
+artifacts/wiki-compat-*.json

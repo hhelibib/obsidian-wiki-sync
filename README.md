@@ -31,6 +31,8 @@ npm run check
 
 `npm run check` 会做类型检查、单元测试、对照公开的 Wiki.js 3 OpenAPI 片段，以及 Obsidian 兼容性检查。仓库中的 `.github/workflows/check.yml` 在代码被推送到 GitHub 之后才会在 Actions 里运行；本地开发不需要推送。
 
+真实 Wiki.js 验证是可选步骤，不会在本地 `check` 中自动执行。切换到可用的专用测试实例后，按 [`Wiki.js 实例验证方法`](docs/compatibility/live-test-method.md) 配置环境变量并运行 `npm run live:wiki-compat`；脚本会只操作随机命名的草稿探测页，并保存脱敏结果报告。
+
 测试使用假的地址和占位令牌，不会访问真实的 Wiki.js。插件数据带 `schemaVersion`。没有该字段的旧同步记录（`wikiPath`、`contentHash`、`pageId`、`lastSyncTime`）会在加载时迁到新字段。
 
 ## 配置
@@ -39,7 +41,7 @@ npm run check
 
 | 选项 | 说明 |
 | --- | --- |
-| Wiki.js 地址 | 站点根地址，例如 `https://book.selflove.top`，不要带 `/_api` |
+| Wiki.js 地址 | 站点根地址，例如 `https://wiki.example.com`，不要带 `/_api` |
 | 个人访问令牌 | 在 Wiki.js 个人资料的 Access Tokens 里新建，不要用管理后台的 API Key。通过 Obsidian 的 SecretStorage 保存在本机密钥库，不写入 `data.json` |
 | 当前站点 | 从实例拉取站点列表后选择同步目标。点「刷新」重新拉取 |
 | 默认语言 | 留空则用站点主语言。笔记可用 `wiki.locale` 或 `wikiLocale` 覆盖。Wiki.js 3 的简体中文一般是 `zh-CN`；只写 `zh` 且站点只启用了 `zh-CN` 时会自动对齐。对不上已启用语言时，同步会失败，而不会再报成功 |
@@ -109,7 +111,7 @@ wikiTags:
 
 ## 目录映射
 
-0.9.0 的正式映射格式为 schema v2，包含 `sites` 与 `mappings`，每条映射明确声明 `mappingId`、`siteId`、`localRoot`、`remoteRoot`、`locale` 和 `enabled`。旧的 schema v1 `documents` / `rules` 配置仍会读取并迁移；迁移前请备份 `.wiki-sync/config.yaml`。迁移工具提供预览，确认后写入 v2；保留原备份即可回滚。未知字段会按迁移逻辑保留，不要在迁移过程中手工合并同一远端根路径的多个 locale 映射。
+0.9.0 的正式映射格式为 schema v2，包含 `sites` 与 `mappings`，每条映射明确声明 `mappingId`、`siteId`、`localRoot`、`remoteRoot`、`locale` 和 `enabled`。旧 schema v1 配置可在读取时转换供预览/同步使用；只有在映射设置页校验通过并保存后才写回 v2。转换不保留 v1 任意未知字段；转换前请备份 `.wiki-sync/config.yaml`。无法无歧义转换的 glob 规则需在 v2 设置页手工配置。迁移快照保留原始 YAML，可用于回滚。同一站点相同远端根路径不允许配置多条 locale 映射，因为反向映射无法确定本地目标。
 
 在库根目录放置 `.wiki-sync/config.yaml`，可以为整个文件夹计算 Wiki 路径、版本和语言。这份配置属于项目，可以进 Git；不要把个人令牌或同步记录写进去。
 

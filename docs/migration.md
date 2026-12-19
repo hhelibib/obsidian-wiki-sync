@@ -4,7 +4,9 @@
 
 ## 版本要求
 
-当前版本是 0.5.0（作者 ckfine），需要 Obsidian 1.11.5 及以上。个人访问令牌通过 `SecretStorage` 保存在本机密钥库，不会写入 `data.json`。
+当前版本是 0.9.0（作者 ckfine），需要 Obsidian 1.11.5 及以上。个人访问令牌通过 `SecretStorage` 保存在本机密钥库，不会写入 `data.json`。
+
+`.wiki-sync/config.yaml` 的当前正式格式是 `schemaVersion: 2`。旧 v1 `documents` / `rules` 配置会在读取时转换到内存供预览和同步使用；只有映射设置页校验通过并由用户保存后才写回 v2。转换前备份原 YAML。转换快照用于回滚；不能无歧义转换为目录前缀的 glob 不会被猜测迁移，需要在 v2 设置页手工配置。迁移不保留任意未知字段。同一站点相同 `remoteRoot` 会被验证器拒绝，即使 locale 不同也不例外，因为反向解析没有 locale 输入。
 
 ## 从 0.4.1 升到 0.5.0
 

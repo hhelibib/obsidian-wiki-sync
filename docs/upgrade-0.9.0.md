@@ -3,7 +3,7 @@
 ## 版本
 
 - 插件：`0.9.0`
-- 基线：`0.8.1` @ `57af02e` → 当前重构分支 `feat/plan-07-0.9.0`
+- 基线：0.8.1 → 0.9.0 release
 
 ## 行为变化摘要
 
@@ -27,7 +27,7 @@
 
 1. **v2 附件上传**：默认 orchestrator Push（`live-v2-sync` → `preparePushMarkdownWithVaultAssets`）对齐 legacy `transformMarkdown`：vault 附件/嵌入在推送前解析并 `uploadAsset`，写入资产缓存后再进入 Unified 管道。
 2. **07 §11 错误码**：`SyncErrorCode` 接到 `OrchestratorResult` / `SyncItemResult` / `PullItemResult`（v2 失败路径带 `code`，`message` 保留兼容）。
-3. **090-053**：`tests/integration/push-pull-pipeline.test.ts` 增补文件夹范围、映射歧义/碰撞、版本降级阻断、legacyPathMismatch 推断、删除/drop 安全路径等可本地 mock 场景。真实 Wiki.js 元数据块实例验证**已在 Wiki.js 3.6.0（book.selflove.top）验证**（2026-12-08 Asia/Shanghai；独立 Bearer token API 客户端未测），见 `docs/compatibility/wikijs-metadata-block.md`（090-002）。
+3. **090-053**：`tests/integration/push-pull-pipeline.test.ts` 增补可本地 mock 场景。Wiki.js 3.6.0 的真实实例验证仅覆盖元数据块和路径行为；完整 Push/Pull、附件、冲突合并和并发仍需单独验收，见 `docs/compatibility/`。
 
 ## 回退
 

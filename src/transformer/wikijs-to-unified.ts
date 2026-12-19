@@ -77,6 +77,16 @@ export function wikiJsToUnified(input: WikiJsToUnifiedInput): TransformResult<Un
   }
 
   const remoteWiki = input.remoteWiki ?? {};
+  const declaredLocale = remoteWiki.locale?.trim();
+  const expectedLocale = (input.locale || mapped.locale || "").trim();
+  if (declaredLocale && expectedLocale && declaredLocale.toLowerCase() !== expectedLocale.toLowerCase()) {
+    return {
+      ok: false,
+      code: "identity-conflict",
+      message: `remote locale ${declaredLocale} does not match mapped locale ${expectedLocale}; refusing to pull across locale scope`,
+      diagnostics: [...diagnostics, { code: "identity-conflict", message: "remote locale does not match mapping scope" }],
+    };
+  }
   const seedWiki: WikiPluginProperties = {
     ...(remoteWiki.documentId ? { documentId: remoteWiki.documentId } : {}),
     ...(remoteWiki.versionCode ? { versionCode: remoteWiki.versionCode } : {}),

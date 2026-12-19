@@ -13,6 +13,7 @@ import { classifyFrontmatter } from "../metadata/frontmatter-parser";
 import { decodeMetadataBlock } from "../metadata/metadata-codec";
 import { stripMetadataDisplay } from "../metadata/metadata-display";
 import { MemoryBaseSnapshotStore } from "../storage/base-snapshot-store";
+import { buildIdentityIndex } from "../storage/identity-index";
 import type { MappingConfigV2 } from "../types/mapping-v2";
 import { isMappingError } from "../types/mapping-v2";
 import type { SyncItemResult, WikiSyncSettings } from "../types";
@@ -176,7 +177,28 @@ export async function pushOneViaOrchestrator(input: {
   const wikiPath = resolved.remotePath.replace(/^\//, "");
   let remote: WikiPage | null = null;
   try {
-    remote = await client.findPage(siteId, wikiPath, locale);
+    const localMeta = classifyFrontmatter(prepared.markdown).wiki;
+    const boundRecord = Object.values(host.records ?? {}).find((record) =>
+      record.siteId === siteId &&
+      record.remotePageId &&
+      ((localMeta.documentId && record.identity.documentId === localMeta.documentId) ||
+        record.localPath.replace(/\\/g, "/") === file.path.replace(/\\/g, "/")),
+    );
+    if (boundRecord) {
+      const boundPageId = boundRecord.remotePageId!;
+      remote = await client.getPage(siteId, boundPageId, { locale });
+      if (remote.path.replace(/^\//, "").toLowerCase() !== wikiPath.toLowerCase()) {
+        return {
+          localPath: file.path,
+          wikiPath: resolved.remotePath,
+          action: "conflict",
+          message: `This document is bound to Wiki.js page ${remote.path} (${boundPageId}), but its mapped path is ${wikiPath}. Wiki.js 3.6.0 path moves are not supported by the verified REST operation; migrate the page manually before syncing.`,
+          code: "IDENTITY_COLLISION",
+        };
+      }
+    } else {
+      remote = await client.findPage(siteId, wikiPath, locale);
+    }
     if (remote?.id) {
       remote = await client.getPage(siteId, remote.id, { locale, path: wikiPath });
     }
@@ -190,6 +212,15 @@ export async function pushOneViaOrchestrator(input: {
     };
   }
   const remoteExists = Boolean(remote?.id);
+  if (remoteExists && typeof remote?.content !== "string") {
+    return {
+      localPath: file.path,
+      wikiPath: resolved.remotePath,
+      action: "error",
+      message: "Remote page source was not readable; refusing to update it without a conflict baseline.",
+      code: "BASE_SNAPSHOT_MISSING",
+    };
+  }
   const remoteContent = remote?.content ?? "";
   const remoteVersion = remoteContent ? classifyFrontmatter(remoteContent).wiki.versionCode : undefined;
 
@@ -211,21 +242,31 @@ export async function pushOneViaOrchestrator(input: {
       remotePageId: remote?.id,
       remoteContent: remoteExists ? remoteContent : undefined,
       writeRemote: async (payload) => {
+        const latestLocal = await host.app.vault.read(file);
+        if (latestLocal !== source) throw new Error("Local note changed during Push; refusing to write a stale snapshot. Run sync again.");
         const page = await toPageWrite(payload);
         if (payload.pageId || remote?.id) {
           const id = payload.pageId || remote!.id;
+          const latestRemote = await client.getPage(siteId, id, { locale });
+          if (latestRemote.content !== remoteContent) {
+            throw new Error("Remote page changed after Push planning; refusing to overwrite the newer remote content. Run sync again.");
+          }
           const updated = await client.updatePage(siteId, id, page);
           const verified = await client.getPage(siteId, updated.id, { locale, path: wikiPath });
-          if (verified.path?.replace(/^\\//, "") !== wikiPath) {
+          if (verified.path?.replace(/^\//, "").toLowerCase() !== wikiPath.toLowerCase()) {
             throw new Error(`Wiki.js did not apply the requested path change (stored path: ${verified.path || "unknown"}); sync was not reported as successful`);
           }
+          if (verified.content !== page.content) throw new Error("Wiki.js write verification found different page content; remote state may require manual reconciliation.");
           return { remotePageId: updated.id, remoteRevisionId: undefined };
         }
+        const duplicate = await client.findPage(siteId, wikiPath, locale);
+        if (duplicate) throw new Error(`A page now exists at ${wikiPath}; refusing duplicate creation. Re-scan before syncing.`);
         const created = await client.createPage(siteId, page);
         const verified = await client.getPage(siteId, created.id, { locale, path: wikiPath });
-        if (verified.path?.replace(/^\\//, "") !== wikiPath) {
+        if (verified.path?.replace(/^\//, "").toLowerCase() !== wikiPath.toLowerCase()) {
           throw new Error(`Created page path verification failed (stored path: ${verified.path || "unknown"})`);
         }
+        if (verified.content !== page.content) throw new Error("Created page content verification failed; remote state may require manual reconciliation.");
         return { remotePageId: created.id, remoteRevisionId: undefined };
       },
     },
@@ -263,6 +304,25 @@ export async function pullOneViaOrchestrator(input: {
   }
 
   const localFile = host.app.vault.getAbstractFileByPath(resolved.localPath);
+  const boundPullRecord = pageId
+    ? Object.values(host.records ?? {}).find((record) =>
+        record.siteId === siteId && record.remotePageId === pageId,
+      )
+    : undefined;
+  if (boundPullRecord && boundPullRecord.localPath.replace(/\\/g, "/") !== resolved.localPath.replace(/\\/g, "/")) {
+    return {
+      ok: false,
+      localPath: resolved.localPath,
+      message: `Remote page ${pageId} is already bound to local file ${boundPullRecord.localPath}; refusing to create a duplicate at ${resolved.localPath}. Resolve the path move first.`,
+      result: {
+        ok: false,
+        direction: "pull",
+        message: "remote page identity is already bound to a different local path",
+        fullySucceeded: false,
+        code: "IDENTITY_COLLISION",
+      },
+    };
+  }
   let existing: string | undefined;
   if (localFile instanceof TFile) {
     existing = await host.app.vault.read(localFile);
@@ -321,9 +381,12 @@ export async function pullOneViaOrchestrator(input: {
       writeLocal: async (payload) => {
         const abstract = host.app.vault.getAbstractFileByPath(payload.localPath);
         if (abstract instanceof TFile) {
+          const current = await host.app.vault.read(abstract);
+          if (current !== existing) throw new Error("Local note changed after Pull planning; refusing to overwrite it. Run preview again.");
           await host.app.vault.modify(abstract, payload.markdown);
           return;
         }
+        if (existing !== undefined || abstract) throw new Error("Pull target changed after planning; refusing to overwrite it.");
         const folder = payload.localPath.split("/").slice(0, -1).join("/");
         if (folder && !host.app.vault.getAbstractFileByPath(folder)) {
           await host.app.vault.createFolder(folder);
@@ -347,19 +410,19 @@ function buildLiveIdentityIndex(records: Record<string, import("../types").PageR
   const byRemotePath: Record<string, import("../identity/document-identity").IdentityBinding[]> = {};
   for (const [localPath, record] of Object.entries(records)) {
     const binding = {
-      siteId: record.siteId || record.identity.siteId,
+      siteId: record.siteId || "",
       documentId: record.identity.documentId,
       locale: record.identity.locale,
       pageKey: record.identity.pageKey,
       localPath: record.localPath || localPath,
       remotePath: record.remotePath,
-      remotePageId: record.remotePageId || record.identity.remotePageId,
-      versionCode: record.identity.versionCode,
+      remotePageId: record.remotePageId,
+      versionCode: record.identity.version,
     };
     byLocalPath[localPath.replace(/\\/g, "/")] = binding;
     if (binding.remotePath) (byRemotePath[binding.remotePath] ??= []).push(binding);
   }
-  return { byLocalPath, byRemotePath };
+  return { identityIndex: buildIdentityIndex(records), byLocalPath, byRemotePath };
 }
 
 function orchestratorToSyncItem(localPath: string, wikiPath: string, result: OrchestratorResult): SyncItemResult {

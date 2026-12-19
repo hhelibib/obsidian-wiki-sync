@@ -98,11 +98,11 @@ E0 盘点（本文）→ E1 mapping v2 + PathMapper → E2 metadata → E3 trans
   - 设备私有：`data.json`（records / baselines / documentSyncStates）
   - 迁移快照：`.wiki-sync/mapping-migration-snapshot.json`
 - 默认生产路径：`syncCoreMode=v2` → `live-v2-sync` → `runSyncOrchestrator`
-- Wiki.js 元数据实例验证（090-002）：**已在 Wiki.js 3.6.0（book.selflove.top）验证**（2026-12-08 Asia/Shanghai；独立 Bearer token API 客户端未测），详见 `docs/compatibility/wikijs-metadata-block.md`。
+- Wiki.js 元数据实例验证（090-002）：**已在私有 Wiki.js 3.6.0 实例验证**（2026-12-08 Asia/Shanghai；独立 Bearer token API 客户端未测），详见 `docs/compatibility/wikijs-metadata-block.md`。
 
 ## HEAD 进展（附件 + 错误码 + 090-053 mock）
 
 - 分支：`feat/plan-07-0.9.0`
 - 本轮：v2 Push 接通 vault 附件上传（`src/sync/live-v2-assets.ts`）；`SyncErrorCode` 接入 orchestrator / live-v2 / PullItemResult；090-053 集成回归扩测（本地 mock）。
-- 真实 Wiki.js 实例验证（090-002）：**已在 Wiki.js 3.6.0（book.selflove.top）验证**（2026-12-08 Asia/Shanghai；独立 Bearer token API 客户端未测），详见 `docs/compatibility/wikijs-metadata-block.md`。
+- 真实 Wiki.js 实例验证（090-002）：**已在私有 Wiki.js 3.6.0 实例验证**（2026-12-08 Asia/Shanghai；独立 Bearer token API 客户端未测），详见 `docs/compatibility/wikijs-metadata-block.md`。
 - 未 push。

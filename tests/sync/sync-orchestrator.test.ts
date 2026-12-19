@@ -146,4 +146,26 @@ x
     expect(localWrite?.markdown).toContain("title: Pulled");
     expect(result.transaction?.phase).toBe("base-committed");
   });
+
+  it("blocks Pull when local and remote differ and no shared Base exists", async () => {
+    let writes = 0;
+    const result = await runSyncOrchestrator(
+      { pathMapper: mapper, baseStore: new MemoryBaseSnapshotStore() },
+      {
+        direction: "pull",
+        siteId: "wiki-main",
+        remotePath: "/docs/conflict",
+        remoteContent: `${encodeMetadataBlock({ title: "Remote" })}\n\nRemote body\n`,
+        title: "Remote",
+        locale: "zh-CN",
+        remoteWiki: { documentId: "doc_conflict", versionCode: "1.0.0", locale: "zh-CN" },
+        existingLocalMarkdown: `---\ntitle: Local\nwiki:\n  documentId: doc_conflict\n  versionCode: 1.0.0\n  locale: zh-CN\n---\n\nLocal body\n`,
+        localFileExists: true,
+        writeLocal: async () => { writes += 1; },
+      },
+    );
+    expect(result.fullySucceeded).toBe(false);
+    expect(result.conflict).toMatchObject({ outcome: "no-base", canAutoApply: false });
+    expect(writes).toBe(0);
+  });
 });

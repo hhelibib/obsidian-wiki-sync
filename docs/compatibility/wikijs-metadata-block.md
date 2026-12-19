@@ -1,6 +1,6 @@
 # Wiki.js 元数据块兼容性验证（ISSUE-090-002）
 
-- 状态：**已在 Wiki.js 3.6.0（book.selflove.top）验证**
+- 状态：**已在自托管 Wiki.js 3.6.0 实例验证**
 - 验证日期：2026-12-08（Asia/Shanghai）
 - 基线插件：0.8.1 / `57af02e`；当前分支 `feat/plan-07-0.9.0`（0.9.0）
 
@@ -8,11 +8,11 @@
 
 | 项 | 值 |
 |---|---|
-| 站点 | https://book.selflove.top |
+| 站点 | `<redacted>` |
 | Wiki.js 版本 | **3.6.0**（系统信息）；系统信息同时提示最新 3.8.1，实例未升级 |
 | Node.js | 26.13.1 |
 | PostgreSQL | 18.4.0 |
-| 测试页 | https://book.selflove.top/zh-CN/obsidian-wiki-sync-compat-test （path `obsidian-wiki-sync-compat-test`，locale 前缀 `zh-CN`）；已发布，验证后保留未删 |
+| 测试页 | `<redacted>`（locale `zh-CN`）；已发布，验证后保留 |
 | 访问方式 | 已登录浏览器（编辑器会话），登录成功，无 2FA |
 
 ## 标识方案（已在实例验证并锁定）
@@ -61,18 +61,18 @@ obsidian-wiki-sync-metadata:
 
 ## 结论
 
-- **已在 Wiki.js 3.6.0（book.selflove.top）验证**（2026-12-08 Asia/Shanghai）：源内容写后读、编辑器往返保存、发布渲染（注释剥离、YAML 不改写）、无注释仍可识别标识键，均已记录。
+- **已在自托管 Wiki.js 3.6.0 实例验证**（2026-12-08 Asia/Shanghai）：源内容写后读、编辑器往返保存、发布渲染（注释剥离、YAML 不改写）、无注释仍可识别标识键，均已记录。
 - 独立 Bearer token API 客户端往返：**未测**（见上表）。
 - 元数据块在发布页面中对读者可见；如产品要求隐藏，需要另行设计（当前方案不满足）。
 
 ## 历史记录（已被上方验证结果取代）
 
-- 本文此前在 2026-12-08（Asia/Shanghai）记录该验证为阻塞状态，原因是当时开发环境无法安全访问用户 Wiki.js 实例。该状态**已于同日通过 book.selflove.top 验证解除**；保留此段仅作过程记录。
+- 本文此前在 2026-12-08（Asia/Shanghai）记录该验证为阻塞状态；该状态已于同日通过私有实例验证解除，保留此段仅作过程记录。
 
 ## 已验证
 
 - 日期：2026-12-08（Asia/Shanghai）
-- 实例：https://book.selflove.top ，Wiki.js 3.6.0（Node.js 26.13.1，PostgreSQL 18.4.0）
+- 实例：`<redacted>`，Wiki.js 3.6.0（Node.js 26.13.1，PostgreSQL 18.4.0）
 - 测试页：`/zh-CN/obsidian-wiki-sync-compat-test`（已发布，保留）
 - 通过：
   - [x] 写后读源内容：HTML 注释起止 + fenced YAML `obsidian-wiki-sync-metadata` 原文保留
@@ -112,12 +112,12 @@ obsidian-wiki-sync-metadata:
 
 ## Bearer API 往返实测（2026-12-19 22:43 Asia/Shanghai，ISSUE-090-002）
 
-- 访问方式：Obsidian 运行时 eval（vault=test）使用测试库已加载插件的个人访问令牌发 Bearer 请求；whoami 200。令牌未打印、未写入文件或日志。
-- 测试页：/zh-CN/obsidian-wiki-sync-compat-test（pageId 9414bbd8-…ae86）。写前已保存原文（277 字符）和原 render（949 字符）。
+- 访问方式：使用测试实例已登录插件的个人访问令牌发 Bearer 请求；whoami 200。令牌未打印、未写入文件或日志。
+- 测试页：私有兼容性探测页（pageId 已脱敏）。写前已保存原文（277 字符）和原 render（949 字符）。
 - 写入：PATCH 含 HTML 注释边界 + fenced YAML obsidian-wiki-sync-metadata（schemaVersion 1、aliases、tags、custom.stamp、中文）的正文，render 用 marked 生成的 HTML（与插件写法一致）。PATCH 200。
 - 读回：GET ?withContent=true 与写入正文**逐字一致**；注释起止、fence、标识键、YAML 缩进、引号、中文均保留。
 - 渲染：PATCH 后 render 非空（463 字符），发布 HTML 剥离注释但保留标识键文本，与 2026-12-08 编辑器路径结论一致。
 - 恢复：用保存的原文和原 render 再次 PATCH（200）；读回 content sha256 4d1c8bb6…b531b35、render sha256 15f39d7f…ee352f6，与写前完全一致；标题、描述、发布状态、路径不变。updatedAt 变为恢复时间。
 - 结论：**独立 Bearer token API 客户端写读往返通过**，此前“未测”项关闭。
-- 注意：scripts/live-wiki-compat.cjs 依赖环境变量 WIKI_JS_API_TOKEN，且不会在测试后恢复兼容页原文；本次实测改用 Obsidian 运行时脚本并做了恢复。
+- 注意：`scripts/live-wiki-compat.cjs` 现已改为只创建本轮随机命名的临时探测页，并自动清理，不再编辑固定兼容页。运行方式见 [`live-test-method.md`](live-test-method.md)。本段历史实测仍是旧探测流程的记录。
 

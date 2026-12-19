@@ -68,4 +68,35 @@ describe("BaseSnapshotStore / commit transaction", () => {
       }),
     ).toBeUndefined();
   });
+
+  it("persists and restores complete v2 snapshots", () => {
+    const store = new MemoryBaseSnapshotStore();
+    store.commitSuccess({
+      siteId: "wiki-main",
+      documentId: "doc-rich",
+      pageKey: "key-rich",
+      locale: "zh-CN",
+      versionCode: "1.0.0",
+      contentHash: "rich-hash",
+      normalizedContent: "body",
+      pluginProperties: { documentId: "doc-rich", versionCode: "1.0.0", locale: "zh-CN" },
+      obsidianProperties: { aliases: ["alias"], nested: { value: true } },
+      wikiPageFields: { title: "Rich", path: "/docs/rich", locale: "zh-CN", pageId: "page-rich" },
+      capturedAt: 123,
+      propertyBaselineKnown: true,
+    });
+    const restored = new MemoryBaseSnapshotStore();
+    restored.load(store.serialize());
+    expect(restored.getLatest({
+      siteId: "wiki-main",
+      documentId: "doc-rich",
+      pageKey: "key-rich",
+      locale: "zh-CN",
+      versionCode: "1.0.0",
+    })).toMatchObject({
+      obsidianProperties: { aliases: ["alias"], nested: { value: true } },
+      wikiPageFields: { title: "Rich", pageId: "page-rich" },
+      propertyBaselineKnown: true,
+    });
+  });
 });
