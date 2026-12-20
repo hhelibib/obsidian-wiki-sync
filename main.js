@@ -16718,193 +16718,105 @@ var SyncView = class extends import_obsidian8.ItemView {
   render() {
     const root = this.contentEl;
     root.empty();
-    root.addClass("wiki-sync-view");
-    root.createEl("h3", { text: "Wiki.js \u540C\u6B65" });
-    renderWikiSettings(root.createDiv(), this.plugin);
-    const actions = root.createDiv({ cls: "wiki-sync-actions" });
-    this.button(actions, "\u6620\u5C04\u9884\u89C8", () => this.plugin.previewMappings());
-    this.button(actions, "Markdown \u8F6C\u6362\u9884\u89C8", () => this.plugin.previewConversion());
-    this.button(actions, "\u7248\u672C\u7BA1\u7406", () => this.plugin.activateVersionView());
-    this.button(actions, "\u540C\u6B65\u5168\u90E8", () => this.plugin.syncAll());
-    this.button(actions, "\u540C\u6B65\u5F53\u524D\u7B14\u8BB0", () => this.plugin.syncActive());
-    this.button(actions, "\u8BA4\u9886\u5F53\u524D\u7B14\u8BB0", () => this.plugin.claimActiveNote());
-    this.renderPreview(root, this.plugin.lastMappingPreview);
-    this.renderConversion(root, this.plugin.lastConversionPreview);
-    this.renderReport(root, this.plugin.lastReport);
-  }
-  renderPreview(root, preview) {
-    const section = root.createDiv({ cls: "wiki-sync-preview" });
-    section.createEl("h4", { text: "\u6620\u5C04\u9884\u89C8" });
-    if (!preview) {
-      section.createEl("p", {
-        cls: "wiki-sync-muted",
-        text: "\u70B9\u51FB\u300C\u6620\u5C04\u9884\u89C8\u300D\u53EA\u8BA1\u7B97\u8DEF\u5F84\u6620\u5C04\uFF0C\u4E0D\u4F1A\u8BBF\u95EE Wiki.js\u3002\u5B8C\u6574 create/update/skip/conflict \u8BA1\u5212\u9700\u8981\u68C0\u67E5\u8FDC\u7AEF\uFF1B\u672A\u68C0\u67E5\u8FDC\u7AEF\u65F6\u4E0D\u80FD\u628A\u6620\u5C04\u547D\u4E2D\u5F53\u4F5C\u53EF\u53D1\u5E03\u3002"
+    root.addClass("wiki-sync-home");
+    const heading2 = root.createDiv({ cls: "wiki-sync-home-heading" });
+    heading2.createEl("h2", { text: "Wiki.js" });
+    heading2.createEl("span", { cls: "wiki-sync-muted", text: "\u5199\u4F5C\u540C\u6B65" });
+    const active = this.plugin.app.workspace.getActiveFile();
+    const card = root.createDiv({ cls: "wiki-sync-current-card" });
+    card.createEl("div", { cls: "wiki-sync-eyebrow", text: "\u5F53\u524D\u7B14\u8BB0" });
+    card.createEl("h3", { text: active?.basename || "\u8FD8\u6CA1\u6709\u6253\u5F00\u7B14\u8BB0" });
+    if (active) {
+      card.createEl("p", { cls: "wiki-sync-muted", text: active.path });
+      card.createEl("p", { cls: "wiki-sync-target", text: `\u76EE\u6807\uFF1A${this.targetFor(active)}` });
+      const last = this.plugin.lastReport?.items.find((item) => item.localPath === active.path);
+      if (last) card.createEl("p", { cls: resultClass(last.action), text: `${label(last.action)}${last.message ? ` \xB7 ${last.message}` : ""}` });
+      const publish = card.createEl("button", { text: "\u53D1\u5E03\u6216\u66F4\u65B0\u6B64\u7B14\u8BB0" });
+      publish.addClass("mod-cta");
+      publish.addEventListener("click", () => void this.plugin.syncActive());
+    } else {
+      card.createEl("p", { cls: "wiki-sync-muted", text: "\u6253\u5F00\u4E00\u7BC7\u7B14\u8BB0\u5373\u53EF\u67E5\u770B\u53D1\u5E03\u76EE\u6807\u548C\u540C\u6B65\u72B6\u6001\u3002" });
+      const settings = card.createEl("button", { text: "\u5FEB\u901F\u8BBE\u7F6E Wiki.js" });
+      settings.addEventListener("click", () => {
+        this.openSettings();
       });
-      return;
     }
-    section.createEl("p", {
+    this.renderLatestSummary(root, this.plugin.lastReport);
+    const more = root.createEl("details", { cls: "wiki-sync-more" });
+    more.createEl("summary", { text: "\u66F4\u591A\u64CD\u4F5C" });
+    const actions = more.createDiv({ cls: "wiki-sync-more-actions" });
+    this.action(actions, "\u9884\u89C8\u5E76\u62C9\u53D6", () => this.plugin.activatePullView());
+    this.action(actions, "\u6279\u91CF\u53D1\u5E03", () => this.plugin.syncAll());
+    this.action(actions, "\u6587\u6863\u4E2D\u5FC3", () => this.plugin.activateDocumentCenterView());
+    this.action(actions, "\u7248\u672C\u4E0E\u8BED\u8A00", () => this.plugin.activateVersionView());
+    this.action(actions, "\u6620\u5C04\u9884\u89C8", () => this.plugin.previewMappings());
+    this.action(actions, "Markdown \u9884\u89C8", () => this.plugin.previewConversion());
+    if (active) this.action(actions, "\u8BA4\u9886\u8FDC\u7AEF\u9875\u9762", () => this.plugin.claimActiveNote());
+    this.action(actions, "\u8BBE\u7F6E", () => {
+      this.openSettings();
+    });
+    this.renderMappingDetails(root, this.plugin.lastMappingPreview);
+    this.renderConversionDetails(root, this.plugin.lastConversionPreview);
+    this.renderReportDetails(root, this.plugin.lastReport);
+  }
+  targetFor(file) {
+    const row = this.plugin.lastMappingPreview?.rows.find((item) => item.localPath === file.path);
+    if (row?.remotePath) return row.remotePath;
+    const frontmatter = this.plugin.app.metadataCache.getFileCache(file)?.frontmatter;
+    const wiki = frontmatter?.wiki;
+    const explicitPath = typeof wiki?.path === "string" ? wiki.path : typeof frontmatter?.wikiPath === "string" ? frontmatter.wikiPath : "";
+    return explicitPath || "\u8FD0\u884C\u6620\u5C04\u9884\u89C8\u540E\u663E\u793A";
+  }
+  renderLatestSummary(root, report) {
+    const summary = root.createDiv({ cls: "wiki-sync-home-summary" });
+    summary.createEl("strong", { text: report ? "\u6700\u8FD1\u4E00\u6B21\u540C\u6B65" : "\u51C6\u5907\u597D\u540E\u5373\u53EF\u5F00\u59CB" });
+    summary.createEl("p", {
       cls: "wiki-sync-muted",
-      text: configStatus(preview)
+      text: report ? `\u65B0\u5EFA ${report.created} \xB7 \u66F4\u65B0 ${report.updated} \xB7 \u672A\u53D8\u5316 ${report.skipped} \xB7 \u9700\u5904\u7406 ${report.conflicts + report.remoteChanged + report.adopted + report.failed}` : "\u53D1\u5E03\u524D\u4F1A\u68C0\u67E5\u6620\u5C04\u3001\u7248\u672C\u548C\u51B2\u7A81\uFF1B\u9047\u5230\u4E0D\u786E\u5B9A\u60C5\u51B5\u4F1A\u6682\u505C\u5E76\u8BF4\u660E\u539F\u56E0\u3002"
     });
-    if (preview.conflicts.length > 0) {
-      const box = section.createDiv({ cls: "wiki-sync-preview-conflicts" });
-      box.createEl("div", {
-        cls: "wiki-sync-error",
-        text: `\u6709 ${preview.conflicts.length} \u7EC4\u7B14\u8BB0\u4F1A\u6620\u5C04\u5230\u540C\u4E00\u7AD9\u70B9\u3001\u8DEF\u5F84\u548C\u8BED\u8A00\uFF0C\u4E0D\u80FD\u4F5C\u4E3A\u53EF\u540C\u6B65\u9879\u3002`
-      });
-      const list2 = box.createEl("ul", { cls: "wiki-sync-log" });
-      for (const conflict of preview.conflicts) {
-        const target = [conflict.siteId, conflict.locale, conflict.remotePath].filter(Boolean).join(" / ");
-        list2.createEl("li", {
-          cls: "wiki-sync-error",
-          text: `${target} \u2190 ${conflict.localPaths.join("\uFF0C")}`
-        });
-      }
+    if (report) summary.createEl("small", { cls: "wiki-sync-muted", text: new Date(report.finishedAt).toLocaleString() });
+  }
+  renderMappingDetails(root, preview) {
+    if (!preview) return;
+    const details = root.createEl("details", { cls: "wiki-sync-home-details" });
+    details.createEl("summary", { text: `\u6620\u5C04\u9884\u89C8\uFF08${preview.items.length} \u7BC7\u53EF\u53D1\u5E03\uFF09` });
+    details.createEl("p", { cls: "wiki-sync-muted", text: preview.configError || (preview.configFound ? "\u5DF2\u6309\u5E93\u5185\u6620\u5C04\u8BA1\u7B97\u3002" : "\u672A\u914D\u7F6E\u5E93\u5185\u6620\u5C04\u3002") });
+    const list2 = details.createEl("ul");
+    for (const row of preview.rows.slice(0, 20)) {
+      list2.createEl("li", { text: `${row.localPath} \u2192 ${row.remotePath} \xB7 ${mappingSourceLabel(row.source)}` });
     }
-    const summary = section.createDiv({ cls: "wiki-sync-summary" });
-    summary.createEl("div", {
-      text: `\u53EF\u53D1\u5E03 ${preview.items.length} \u7BC7\uFF0C\u51B2\u7A81 ${preview.rows.length - preview.items.length} \u7BC7\uFF0C\u672A\u7EB3\u5165\u6620\u5C04 ${preview.skippedCount} \u7BC7`
-    });
-    if (preview.rows.length === 0) {
-      section.createEl("p", {
-        cls: "wiki-sync-muted",
-        text: preview.configFound ? "\u6CA1\u6709\u7B14\u8BB0\u843D\u5165\u914D\u7F6E\u7684\u76EE\u5F55\u6216\u89C4\u5219\uFF0C\u4E5F\u6CA1\u6709\u5199 wiki.path / wikiPath \u7684\u7B14\u8BB0\u3002" : "\u6CA1\u6709\u5199 wiki.path \u6216 wikiPath \u7684\u7B14\u8BB0\u3002\u53EF\u5728\u5E93\u6839\u76EE\u5F55\u6DFB\u52A0 .wiki-sync/config.yaml \u6765\u6620\u5C04\u6574\u4E2A\u6587\u4EF6\u5939\u3002"
-      });
-      return;
-    }
-    if (preview.items.length > 0) {
-      const plan = section.createDiv({ cls: "wiki-sync-execution-plan" });
-      plan.createEl("div", { cls: "wiki-sync-muted", text: "\u672C\u6B21\u5C06\u6267\u884C" });
-      const list2 = plan.createEl("ul", { cls: "wiki-sync-log" });
-      for (const row of preview.items) {
-        const site = [row.siteId, row.locale, row.remotePath].filter(Boolean).join(" / ");
-        list2.createEl("li", { text: `${row.localPath} \u2192 ${site}` });
-      }
-    }
-    const table = section.createEl("table", { cls: "wiki-sync-preview-table" });
-    const head = table.createEl("thead").createEl("tr");
-    for (const column of ["\u672C\u5730\u8DEF\u5F84", "Wiki \u8DEF\u5F84", "\u7248\u672C", "\u8BED\u8A00", "\u6765\u6E90"]) {
-      head.createEl("th", { text: column });
-    }
-    const body = table.createEl("tbody");
-    for (const row of preview.rows) {
-      const alert = row.status === "conflict" || row.status === "invalid";
-      const tr = body.createEl("tr", { cls: alert ? "wiki-sync-preview-conflict" : void 0 });
-      tr.createEl("td", { text: row.localPath });
-      tr.createEl("td", { text: row.remotePath });
-      tr.createEl("td", { text: row.version || "\u2014" });
-      tr.createEl("td", { text: row.locale || "\u2014" });
-      const source = mappingSourceLabel(row.source);
-      const statusLabel = row.status === "conflict" ? "\u51B2\u7A81" : row.status === "invalid" ? row.message || "\u65E0\u6548" : "";
-      tr.createEl("td", {
-        text: statusLabel ? `${source} \xB7 ${statusLabel}` : source
-      });
+    if (preview.rows.length > 20) details.createEl("p", { cls: "wiki-sync-muted", text: `\u53E6\u6709 ${preview.rows.length - 20} \u7BC7\u672A\u5C55\u5F00\u3002` });
+  }
+  renderConversionDetails(root, preview) {
+    if (!preview) return;
+    const details = root.createEl("details", { cls: "wiki-sync-home-details" });
+    details.createEl("summary", { text: `Markdown \u8F6C\u6362\u68C0\u67E5\uFF08${preview.items.length} \u7BC7\uFF09` });
+    for (const item of preview.items.slice(0, 10)) {
+      const row = details.createDiv();
+      row.createEl("strong", { text: item.localPath });
+      for (const message of [...item.errors, ...item.warnings]) row.createEl("p", { cls: item.errors.length ? "wiki-sync-error" : "wiki-sync-muted", text: message });
     }
   }
-  renderConversion(root, preview) {
-    const section = root.createDiv({ cls: "wiki-sync-preview wiki-sync-conversion-preview" });
-    section.createEl("h4", { text: "Markdown \u8F6C\u6362\u9884\u89C8" });
-    if (!preview) {
-      section.createEl("p", {
-        cls: "wiki-sync-muted",
-        text: "\u70B9\u51FB\u300CMarkdown \u8F6C\u6362\u9884\u89C8\u300D\u53EF\u5728\u672C\u5730\u67E5\u770B\u94FE\u63A5\u3001\u5D4C\u5165\u548C\u9644\u4EF6\u8F6C\u6362\u7ED3\u679C\uFF0C\u4E0D\u4F1A\u4E0A\u4F20\u6216\u8BBF\u95EE Wiki.js\u3002"
-      });
-      return;
-    }
-    const blocked = preview.items.filter((item) => item.errors.length).length;
-    const warned = preview.items.filter((item) => item.warnings.length).length;
-    section.createEl("p", {
-      cls: "wiki-sync-muted",
-      text: `\u5DF2\u9884\u89C8 ${preview.items.length} \u7BC7\u7B14\u8BB0\u3002${blocked ? `\u5176\u4E2D ${blocked} \u7BC7\u5B58\u5728\u4F1A\u963B\u6B62\u53D1\u5E03\u7684\u9644\u4EF6\u95EE\u9898\u3002` : ""}${warned ? ` ${warned} \u7BC7\u6709\u63D0\u793A\u3002` : ""}`.trim()
-    });
-    if (!preview.items.length) {
-      section.createEl("p", { cls: "wiki-sync-muted", text: "\u5E93\u91CC\u6CA1\u6709 Markdown \u7B14\u8BB0\u3002" });
-      return;
-    }
-    for (const item of preview.items) {
-      const row = section.createDiv({ cls: "wiki-sync-conversion-item" });
-      const heading2 = row.createDiv({ cls: "wiki-sync-conversion-heading" });
-      heading2.createEl("strong", { text: item.localPath });
-      heading2.createSpan({
-        cls: item.errors.length ? "wiki-sync-error" : item.warnings.length ? "wiki-sync-muted" : "wiki-sync-muted",
-        text: item.errors.length ? "\u4F1A\u963B\u6B62\u53D1\u5E03" : item.warnings.length ? "\u6709\u63D0\u793A" : "\u53EF\u8F6C\u6362"
-      });
-      for (const error of item.errors) {
-        row.createEl("p", { cls: "wiki-sync-error", text: error });
-      }
-      for (const warning of item.warnings) {
-        row.createEl("p", { cls: "wiki-sync-muted", text: warning });
-      }
-      row.createEl("pre", { cls: "wiki-sync-preview-markdown", text: item.markdown });
-    }
+  renderReportDetails(root, report) {
+    if (!report?.items.length) return;
+    const details = root.createEl("details", { cls: "wiki-sync-home-details" });
+    details.createEl("summary", { text: "\u67E5\u770B\u540C\u6B65\u660E\u7EC6" });
+    const list2 = details.createEl("ul", { cls: "wiki-sync-log" });
+    for (const item of report.items) list2.createEl("li", { cls: resultClass(item.action), text: `${label(item.action)} ${item.localPath}${item.message ? `\uFF1A${item.message}` : ""}` });
   }
-  renderReport(root, report) {
-    root.createEl("h4", { text: "\u540C\u6B65\u7ED3\u679C" });
-    if (this.plugin.lastOperator) {
-      root.createEl("p", {
-        cls: "wiki-sync-muted",
-        text: `\u4E0A\u6B21\u8BC6\u522B\u7528\u6237\uFF08\u4EC5\u4F9B\u5C55\u793A\uFF0C\u4E0D\u4F1A\u5F53\u4F5C\u672C\u6B21\u5BA1\u8BA1\u8EAB\u4EFD\uFF09\uFF1A${this.plugin.lastOperator.name}`
-      });
-    }
-    if (!report) {
-      root.createEl("p", {
-        cls: "wiki-sync-muted",
-        text: "\u8FD8\u6CA1\u6709\u540C\u6B65\u3002\u5199\u4E86 wikiPath / wiki.path \u7684\u7B14\u8BB0\uFF0C\u4EE5\u53CA\u547D\u4E2D\u76EE\u5F55\u6620\u5C04\u6216\u89C4\u5219\u7684\u7B14\u8BB0\u4F1A\u88AB\u63A8\u9001\u3002\u82E5\u56E0\u65E0\u57FA\u7EBF\u88AB adopt \u62E6\u4F4F\uFF0C\u53EF\u7528\u300C\u8BA4\u9886\u5F53\u524D\u7B14\u8BB0\u300D\u5EFA\u7ACB\u672C\u673A\u57FA\u7EBF\u3002"
-      });
-      return;
-    }
-    const summary = root.createDiv({ cls: "wiki-sync-summary" });
-    summary.createEl("div", {
-      text: `\u65B0\u5EFA ${report.created}\uFF0C\u66F4\u65B0 ${report.updated}\uFF0C\u672A\u53D8\u5316 ${report.skipped}\uFF0C\u51B2\u7A81 ${report.conflicts}\uFF0C\u8FDC\u7AEF\u5DF2\u6539 ${report.remoteChanged}\uFF0C\u672A\u8986\u76D6 ${report.adopted}\uFF0C\u5931\u8D25 ${report.failed}`
-    });
-    const operatorLine = report.operatorVerified && report.operator ? ` \xB7 \u64CD\u4F5C\u8005 ${report.operator.name}\uFF08whoami \u5DF2\u786E\u8BA4\uFF09` : " \xB7 \u672C\u6B21\u672A\u80FD\u786E\u8BA4\u64CD\u4F5C\u8005\uFF0C\u672A\u6CBF\u7528\u4E0A\u6B21\u8BC6\u522B\u7528\u6237";
-    summary.createEl("div", {
-      cls: "wiki-sync-muted",
-      text: `\u672A\u8BBE\u7F6E\u8DEF\u5F84\u800C\u8DF3\u8FC7 ${report.ignored} \u7BC7 \xB7 ${new Date(report.finishedAt).toLocaleString()}${operatorLine}`
-    });
-    const list2 = root.createEl("ul", { cls: "wiki-sync-log" });
-    for (const item of report.items) {
-      const line = list2.createEl("li", {
-        cls: isAlert(item.action) ? "wiki-sync-error" : void 0,
-        text: `${label(item.action)} ${item.localPath}${item.message ? `\uFF1A${item.message}` : ""}`
-      });
-      if (item.action === "skipped") line.addClass("wiki-sync-muted");
-    }
+  action(parent, text, onClick) {
+    new import_obsidian8.Setting(parent).setName(text).addButton((button) => button.setButtonText("\u6253\u5F00").onClick(onClick));
   }
-  button(parent, text, onClick) {
-    new import_obsidian8.ButtonComponent(parent).setButtonText(text).onClick(onClick);
+  openSettings() {
+    const app = this.plugin.app;
+    app.commands.executeCommandById("app:open-settings");
   }
 };
-function isAlert(action) {
-  return action === "error" || action === "conflict" || action === "remote-changed" || action === "adopted";
-}
-function configStatus(preview) {
-  if (preview.configError) {
-    const path = preview.configPath ?? ".wiki-sync/config.yaml";
-    return `\u914D\u7F6E ${path} \u65E0\u6CD5\u4F7F\u7528\uFF1A${preview.configError}\u3002\u5F53\u524D\u6309\u9ED8\u8BA4\u89C4\u5219\u9884\u89C8\u5199\u4E86\u663E\u5F0F\u8DEF\u5F84\u7684\u7B14\u8BB0\u3002`;
-  }
-  if (preview.configFound && preview.configPath) {
-    return `\u5DF2\u52A0\u8F7D\u5E93\u5185 ${preview.configPath}\uFF0C\u9884\u89C8\u4EC5\u5728\u672C\u5730\u8BA1\u7B97\u3002`;
-  }
-  return "\u672A\u627E\u5230 .wiki-sync/config.yaml\uFF0C\u4EC5\u9884\u89C8\u5199\u4E86 wiki.path \u6216 wikiPath \u7684\u7B14\u8BB0\u3002";
+function resultClass(action) {
+  return action === "error" || action === "conflict" || action === "remote-changed" || action === "adopted" ? "wiki-sync-error" : "wiki-sync-muted";
 }
 function label(action) {
-  switch (action) {
-    case "created":
-      return "\u65B0\u5EFA";
-    case "updated":
-      return "\u66F4\u65B0";
-    case "skipped":
-      return "\u8DF3\u8FC7";
-    case "conflict":
-      return "\u51B2\u7A81";
-    case "remote-changed":
-      return "\u8FDC\u7AEF\u5DF2\u6539";
-    case "adopted":
-      return "\u672A\u8986\u76D6";
-    case "error":
-      return "\u5931\u8D25";
-  }
+  return { created: "\u5DF2\u65B0\u5EFA", updated: "\u5DF2\u66F4\u65B0", skipped: "\u672A\u53D8\u5316", conflict: "\u51B2\u7A81", "remote-changed": "\u8FDC\u7AEF\u5DF2\u6539", adopted: "\u672A\u8986\u76D6", error: "\u5931\u8D25" }[action];
 }
 
 // src/ui/version-view.ts

@@ -220,3 +220,77 @@
   cursor: pointer;
   color: var(--text-muted);
 }
+
+.wiki-sync-home {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--size-4-4);
+}
+
+.wiki-sync-home-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-4);
+}
+
+.wiki-sync-home-heading h2,
+.wiki-sync-current-card h3 {
+  margin: 0;
+}
+
+.wiki-sync-current-card {
+  padding: var(--size-4-5);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+  background: var(--background-secondary);
+}
+
+.wiki-sync-eyebrow {
+  margin-bottom: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.wiki-sync-current-card .wiki-sync-target {
+  overflow-wrap: anywhere;
+  color: var(--text-normal);
+}
+
+.wiki-sync-current-card button {
+  margin-top: var(--size-4-2);
+}
+
+.wiki-sync-home-summary {
+  margin: var(--size-4-4) 0;
+  padding: var(--size-4-3);
+  border-left: 3px solid var(--interactive-accent);
+  background: var(--background-secondary-alt);
+}
+
+.wiki-sync-home-summary p {
+  margin: var(--size-4-1) 0;
+}
+
+.wiki-sync-more,
+.wiki-sync-home-details {
+  margin-top: var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: var(--size-4-3);
+}
+
+.wiki-sync-more summary,
+.wiki-sync-home-details summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.wiki-sync-more-actions {
+  margin-top: var(--size-4-2);
+}
+
+.wiki-sync-more-actions .setting-item {
+  padding: var(--size-4-1) 0;
+}
