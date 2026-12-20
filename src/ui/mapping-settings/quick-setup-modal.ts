@@ -49,28 +49,42 @@ export class QuickSetupModal extends Modal {
     localRoot.placeholder = "本地文件夹，例如 Notes";
     localRoot.addClass("wiki-sync-quick-input");
     const remoteRoot = advanced.createEl("input", { type: "text", attr: { "aria-label": "Wiki 根路径" } });
-    remoteRoot.value = "/notes";
-    remoteRoot.placeholder = "Wiki 根路径，例如 /notes";
+    remoteRoot.value = suggestRemoteRoot(localRoot.value);
+    remoteRoot.placeholder = "默认与本地根目录同名，例如 /Notes";
     remoteRoot.addClass("wiki-sync-quick-input");
     const save = stepTwo.createEl("button", { text: "开始使用" });
     save.addClass("mod-cta");
 
     let sites: WikiSite[] = [];
     let client: WikiJsClient | undefined;
+    let followsLocalRoot = true;
     const updatePreview = (): void => {
       rangeSummary.setText(`${localRoot.value.trim() || "（未选择本地文件夹）"} → ${remoteRoot.value.trim() || "（未填写 Wiki 路径）"}`);
       examples.empty();
       for (const file of this.host.app.vault.getMarkdownFiles().slice(0, 4)) {
-        const relative = file.path.startsWith(`${localRoot.value.trim()}/`)
-          ? file.path.slice(localRoot.value.trim().length + 1)
-          : file.path;
-        const page = relative.replace(/\\/g, "/").replace(/\.md$/i, "").replace(/\s+/g, "-").toLowerCase();
-        examples.createEl("li", { text: `${file.path} → ${remoteRoot.value.trim().replace(/\/$/, "")}/${page}` });
+        const root = localRoot.value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        const normalizedFile = file.path.replace(/\\/g, "/");
+        const relative = root && normalizedFile.startsWith(`${root}/`)
+          ? normalizedFile.slice(root.length + 1)
+          : root && normalizedFile !== root ? "" : normalizedFile;
+        if (!relative) {
+          examples.createEl("li", { text: `${file.path} → 不在所选本地文件夹内` });
+          continue;
+        }
+        const page = relative.replace(/\.md$/i, "");
+        const targetRoot = remoteRoot.value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+        examples.createEl("li", { text: `${file.path} → ${targetRoot ? `${targetRoot}/` : "/"}${page}` });
       }
       if (!examples.children.length) examples.createEl("li", { text: "Vault 中还没有 Markdown 笔记；保存后可继续写作。" });
     };
-    localRoot.addEventListener("input", updatePreview);
-    remoteRoot.addEventListener("input", updatePreview);
+    localRoot.addEventListener("input", () => {
+      if (followsLocalRoot) remoteRoot.value = suggestRemoteRoot(localRoot.value);
+      updatePreview();
+    });
+    remoteRoot.addEventListener("input", () => {
+      followsLocalRoot = remoteRoot.value === suggestRemoteRoot(localRoot.value);
+      updatePreview();
+    });
 
     connect.addEventListener("click", async () => {
       connect.disabled = true;
@@ -139,6 +153,12 @@ export class QuickSetupModal extends Modal {
     for (let i = 0; paths.every((parts) => parts[i] && parts[i] === paths[0][i]); i++) common.push(paths[0][i]);
     return common.join("/") || paths[0][0] || "Notes";
   }
+}
+
+/** By default, keep the selected Vault root name as the Wiki.js root path. */
+export function suggestRemoteRoot(localRoot: string): string {
+  const normalized = localRoot.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return normalized ? `/${normalized}` : "/";
 }
 
 export function openQuickSetup(host: QuickSetupHost): void { new QuickSetupModal(host).open(); }
