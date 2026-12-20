@@ -1,6 +1,6 @@
 # Obsidian Wiki Sync
 
-Obsidian Wiki Sync 0.9.0 将 Obsidian Markdown 笔记与自建 [Wiki.js 3](https://js.wiki/) 站点连接起来，支持按映射推送、预览后拉取、版本/语言管理和冲突保护。同步操作由用户发起，不会自动删除远端或本地页面。
+Obsidian Wiki Sync 0.10.0 将 Obsidian Markdown 笔记与自建 [Wiki.js 3](https://js.wiki/) 站点连接起来，支持快速设置、按映射推送、预览后拉取、版本/语言管理和冲突保护。同步操作由用户发起，不会自动删除远端或本地页面。
 
 需要 Obsidian 1.11.5 及以上。接口是 Wiki.js 3 的 REST（`/_api`），不是 2.x 的 GraphQL。
 
@@ -21,7 +21,7 @@ npm install
 npm run build
 ```
 
-当前版本 0.9.0，作者 ckfine。`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
+当前版本 0.10.0，作者 ckfine。首次使用可在插件设置页运行「快速连接 Wiki.js」；`npm run build` 会先做类型检查和单元测试，再打出 `main.js`。
 
 ```bash
 npm run typecheck

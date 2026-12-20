@@ -184,3 +184,15 @@
   padding-left: 0.5rem;
   border-left: 2px solid var(--background-modifier-border);
 }
+.wiki-sync-quick-start {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: var(--size-4-4);
+  margin-bottom: var(--size-4-6);
+}
+
+.wiki-sync-quick-input {
+  display: block;
+  width: 100%;
+  margin: var(--size-4-2) 0;
+}

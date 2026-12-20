@@ -12,6 +12,7 @@ import { WikiHttpError, WikiJsClient, siteLabel, type WikiSite } from "./api/wik
 import type WikiSyncPlugin from "./main";
 import type { WikiSyncSettings } from "./types";
 import { renderMappingSettingsPanel } from "./ui/mapping-settings";
+import { openQuickSetup } from "./ui/mapping-settings/quick-setup-modal";
 
 const RELOAD_SITES = "wiki-sync-reload-sites";
 
@@ -32,6 +33,14 @@ type SettingKey = (typeof SETTING_KEYS)[number];
 
 export function renderWikiSettings(container: HTMLElement, plugin: WikiSyncPlugin): void {
   container.empty();
+
+  const quick = container.createDiv({ cls: "wiki-sync-quick-start" });
+  quick.createEl("h3", { text: "快速开始" });
+  quick.createEl("p", { text: "连接一次并选择同步文件夹；之后可直接从当前笔记发布。" });
+  new Setting(quick)
+    .setName(plugin.settings.siteId ? "重新运行快速设置" : "连接 Wiki.js 并生成映射")
+    .setDesc("自动发现站点和主语言，并建议本地文件夹；已有映射不会被覆盖。")
+    .addButton((button) => button.setButtonText("开始").setCta().onClick(() => openQuickSetup(plugin)));
 
   new Setting(container)
     .setName("Wiki.js 地址")
