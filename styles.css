@@ -196,3 +196,27 @@
   width: 100%;
   margin: var(--size-4-2) 0;
 }
+
+.wiki-sync-setup-step {
+  margin-top: var(--size-4-4);
+}
+
+.wiki-sync-setup-summary {
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+}
+
+.wiki-sync-setup-examples {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.wiki-sync-setup-advanced {
+  margin: var(--size-4-4) 0;
+}
+
+.wiki-sync-setup-advanced summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}

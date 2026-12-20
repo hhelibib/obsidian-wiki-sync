@@ -15402,59 +15402,75 @@ var QuickSetupModal = class extends import_obsidian3.Modal {
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: "\u5FEB\u901F\u8FDE\u63A5 Wiki.js" });
-    contentEl.createEl("p", { text: "\u8FDE\u63A5\u4E00\u6B21\u5E76\u9009\u62E9\u540C\u6B65\u6587\u4EF6\u5939\uFF0C\u540E\u7EED\u5199\u4F5C\u53EF\u76F4\u63A5\u4ECE\u5F53\u524D\u7B14\u8BB0\u53D1\u5E03\u3002" });
-    const base = contentEl.createEl("input", { type: "url" });
+    contentEl.createEl("h2", { text: "\u5FEB\u901F\u8BBE\u7F6E" });
+    contentEl.createEl("p", { text: "\u8FDE\u63A5 Wiki.js \u540E\u786E\u8BA4\u540C\u6B65\u8303\u56F4\uFF0C\u5C31\u53EF\u4EE5\u56DE\u5230\u5199\u4F5C\u3002" });
+    const stepOne = contentEl.createDiv({ cls: "wiki-sync-setup-step" });
+    stepOne.createEl("h3", { text: "1. \u8FDE\u63A5 Wiki.js" });
+    const base = stepOne.createEl("input", { type: "url", attr: { "aria-label": "Wiki.js \u5730\u5740" } });
     base.value = this.host.settings.baseUrl;
     base.placeholder = "https://wiki.example.com";
     base.addClass("wiki-sync-quick-input");
-    const token = contentEl.createEl("input", { type: "password" });
+    const token = stepOne.createEl("input", { type: "password", attr: { "aria-label": "\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C" } });
     token.value = this.host.settings.apiToken;
     token.placeholder = "\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C";
     token.autocomplete = "off";
     token.addClass("wiki-sync-quick-input");
-    const connect = contentEl.createEl("button", { text: "\u68C0\u6D4B\u8FDE\u63A5\u5E76\u8F7D\u5165\u7AD9\u70B9" });
-    const siteSelect = contentEl.createEl("select");
+    const connect = stepOne.createEl("button", { text: "\u8FDE\u63A5\u5E76\u7EE7\u7EED" });
+    const status = stepOne.createEl("p", { cls: "wiki-sync-muted" });
+    const stepTwo = contentEl.createDiv({ cls: "wiki-sync-setup-step" });
+    stepTwo.addClass("wiki-sync-hidden");
+    stepTwo.createEl("h3", { text: "2. \u786E\u8BA4\u540C\u6B65\u8303\u56F4" });
+    const siteSummary = stepTwo.createEl("p", { cls: "wiki-sync-setup-summary" });
+    const rangeSummary = stepTwo.createEl("p", { cls: "wiki-sync-setup-summary" });
+    const examples = stepTwo.createEl("ul", { cls: "wiki-sync-setup-examples" });
+    const advanced = stepTwo.createEl("details", { cls: "wiki-sync-setup-advanced" });
+    advanced.createEl("summary", { text: "\u4FEE\u6539\u540C\u6B65\u8303\u56F4\uFF08\u53EF\u9009\uFF09" });
+    const siteSelect = advanced.createEl("select");
     siteSelect.addClass("wiki-sync-quick-input");
-    const localRoot = contentEl.createEl("input", { type: "text" });
-    localRoot.placeholder = "\u672C\u5730\u6587\u4EF6\u5939\uFF0C\u4F8B\u5982 Notes";
+    const localRoot = advanced.createEl("input", { type: "text", attr: { "aria-label": "\u672C\u5730\u6587\u4EF6\u5939" } });
     localRoot.value = this.suggestLocalRoot();
+    localRoot.placeholder = "\u672C\u5730\u6587\u4EF6\u5939\uFF0C\u4F8B\u5982 Notes";
     localRoot.addClass("wiki-sync-quick-input");
-    const remoteRoot = contentEl.createEl("input", { type: "text" });
-    remoteRoot.placeholder = "Wiki \u6839\u8DEF\u5F84\uFF0C\u4F8B\u5982 /notes";
+    const remoteRoot = advanced.createEl("input", { type: "text", attr: { "aria-label": "Wiki \u6839\u8DEF\u5F84" } });
     remoteRoot.value = "/notes";
+    remoteRoot.placeholder = "Wiki \u6839\u8DEF\u5F84\uFF0C\u4F8B\u5982 /notes";
     remoteRoot.addClass("wiki-sync-quick-input");
-    const save = contentEl.createEl("button", { text: "\u4FDD\u5B58\u5E76\u5B8C\u6210" });
-    save.disabled = true;
-    const status = contentEl.createEl("p", { cls: "wiki-sync-muted" });
+    const save = stepTwo.createEl("button", { text: "\u5F00\u59CB\u4F7F\u7528" });
+    save.addClass("mod-cta");
+    let sites = [];
+    let client;
+    const updatePreview = () => {
+      rangeSummary.setText(`${localRoot.value.trim() || "\uFF08\u672A\u9009\u62E9\u672C\u5730\u6587\u4EF6\u5939\uFF09"} \u2192 ${remoteRoot.value.trim() || "\uFF08\u672A\u586B\u5199 Wiki \u8DEF\u5F84\uFF09"}`);
+      examples.empty();
+      for (const file of this.host.app.vault.getMarkdownFiles().slice(0, 4)) {
+        const relative = file.path.startsWith(`${localRoot.value.trim()}/`) ? file.path.slice(localRoot.value.trim().length + 1) : file.path;
+        const page = relative.replace(/\\/g, "/").replace(/\.md$/i, "").replace(/\s+/g, "-").toLowerCase();
+        examples.createEl("li", { text: `${file.path} \u2192 ${remoteRoot.value.trim().replace(/\/$/, "")}/${page}` });
+      }
+      if (!examples.children.length) examples.createEl("li", { text: "Vault \u4E2D\u8FD8\u6CA1\u6709 Markdown \u7B14\u8BB0\uFF1B\u4FDD\u5B58\u540E\u53EF\u7EE7\u7EED\u5199\u4F5C\u3002" });
+    };
+    localRoot.addEventListener("input", updatePreview);
+    remoteRoot.addEventListener("input", updatePreview);
     connect.addEventListener("click", async () => {
       connect.disabled = true;
+      status.setText("\u6B63\u5728\u68C0\u67E5\u8FDE\u63A5\u2026");
       try {
         const url = base.value.trim().replace(/\/+$/, "");
         const personalToken = token.value.trim();
         if (!url || !personalToken) throw new Error("\u8BF7\u586B\u5199 Wiki.js \u5730\u5740\u548C\u4E2A\u4EBA\u8BBF\u95EE\u4EE4\u724C");
-        const client = new WikiJsClient(url, personalToken);
-        const sites = await client.listSites();
+        client = new WikiJsClient(url, personalToken);
+        sites = await client.listSites();
         if (!sites.length) throw new Error("\u4EE4\u724C\u6CA1\u6709\u53EF\u7528\u7AD9\u70B9\u6743\u9650");
         siteSelect.empty();
         for (const site of sites) siteSelect.createEl("option", { text: site.title || site.hostname || site.id, value: site.id });
-        const chosen = sites[0];
-        siteSelect.value = chosen.id;
-        const primary = chosen.locales?.primary || chosen.locales?.active?.[0] || "";
+        const selected = sites.find((site) => site.id === this.host.settings.siteId) || sites[0];
+        siteSelect.value = selected.id;
         this.host.settings.baseUrl = url;
-        this.host.settings.siteId = chosen.id;
-        this.host.settings.locale = primary;
         await this.host.setApiToken(personalToken);
-        await this.host.persist();
-        siteSelect.addEventListener("change", () => {
-          const selected = sites.find((site) => site.id === siteSelect.value);
-          if (!selected) return;
-          this.host.settings.siteId = selected.id;
-          this.host.settings.locale = selected.locales?.primary || selected.locales?.active?.[0] || "";
-          void this.host.persist();
-        });
-        save.disabled = false;
-        status.setText(`\u5DF2\u8FDE\u63A5 ${chosen.title || chosen.hostname || chosen.id}\uFF1B\u9ED8\u8BA4\u8BED\u8A00 ${primary || "\u7531\u7AD9\u70B9\u51B3\u5B9A"}\u3002`);
+        siteSummary.setText(`${selected.title || selected.hostname || selected.id} \xB7 ${selected.locales?.primary || selected.locales?.active?.[0] || "\u7AD9\u70B9\u9ED8\u8BA4\u8BED\u8A00"}`);
+        stepTwo.removeClass("wiki-sync-hidden");
+        updatePreview();
+        status.setText("\u8FDE\u63A5\u6210\u529F\u3002\u8BF7\u786E\u8BA4\u8FD9\u4E9B\u7B14\u8BB0\u5C06\u53D1\u5E03\u5230 Wiki \u7684\u4F4D\u7F6E\u3002");
       } catch (error) {
         status.setText(error instanceof Error ? error.message : String(error));
       } finally {
@@ -15462,22 +15478,17 @@ var QuickSetupModal = class extends import_obsidian3.Modal {
       }
     });
     save.addEventListener("click", async () => {
-      if (!this.host.settings.siteId) return;
+      const site = sites.find((candidate) => candidate.id === siteSelect.value);
+      if (!site || !client) return;
+      const locale = site.locales?.primary || site.locales?.active?.[0] || "";
       const config = {
         schemaVersion: 2,
         sites: [{
-          siteId: this.host.settings.siteId,
-          name: siteSelect.selectedOptions[0]?.textContent || this.host.settings.siteId,
+          siteId: site.id,
+          name: site.title || site.hostname || site.id,
           baseUrl: this.host.settings.baseUrl,
-          ...this.host.settings.locale ? { locale: this.host.settings.locale } : {},
-          mappings: [{
-            mappingId: "default-notes",
-            siteId: this.host.settings.siteId,
-            localRoot: localRoot.value.trim(),
-            remoteRoot: remoteRoot.value.trim(),
-            ...this.host.settings.locale ? { locale: this.host.settings.locale } : {},
-            enabled: true
-          }]
+          ...locale ? { locale } : {},
+          mappings: [{ mappingId: "default-notes", siteId: site.id, localRoot: localRoot.value.trim(), remoteRoot: remoteRoot.value.trim(), ...locale ? { locale } : {}, enabled: true }]
         }]
       };
       const store = new MappingConfigStore({
@@ -15495,10 +15506,10 @@ var QuickSetupModal = class extends import_obsidian3.Modal {
             await this.host.app.vault.create(path, text);
           }
         }
-      }, { siteName: siteSelect.selectedOptions[0]?.textContent || this.host.settings.siteId, baseUrl: this.host.settings.baseUrl, defaultSiteId: this.host.settings.siteId });
+      }, { siteName: site.title || site.hostname || site.id, baseUrl: this.host.settings.baseUrl, defaultSiteId: site.id });
       const loaded = await store.load();
       if (loaded.config) {
-        status.setText("\u68C0\u6D4B\u5230\u5DF2\u6709\u6620\u5C04\u914D\u7F6E\u3002\u4E3A\u907F\u514D\u8986\u76D6\uFF0C\u8BF7\u5728\u9AD8\u7EA7\u6620\u5C04\u8BBE\u7F6E\u4E2D\u8C03\u6574\u3002");
+        status.setText("\u68C0\u6D4B\u5230\u5DF2\u6709\u6620\u5C04\u914D\u7F6E\uFF0C\u672A\u505A\u66F4\u6539\u3002\u8BF7\u5728\u9AD8\u7EA7\u6620\u5C04\u8BBE\u7F6E\u4E2D\u8C03\u6574\u3002");
         return;
       }
       const saved = await store.save(config);
@@ -15506,6 +15517,9 @@ var QuickSetupModal = class extends import_obsidian3.Modal {
         status.setText(saved.error);
         return;
       }
+      this.host.settings.siteId = site.id;
+      this.host.settings.locale = locale;
+      await this.host.persist();
       new import_obsidian3.Notice("\u5FEB\u901F\u8BBE\u7F6E\u5B8C\u6210\u3002\u73B0\u5728\u53EF\u4ECE\u5F53\u524D\u7B14\u8BB0\u53D1\u5E03\u3002");
       this.close();
     });
